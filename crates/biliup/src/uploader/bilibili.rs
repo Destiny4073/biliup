@@ -20,7 +20,9 @@ use tracing::{info, warn};
 #[derive(Serialize, Deserialize, Debug, Builder)]
 #[cfg_attr(feature = "cli", derive(clap::Args))]
 pub struct Studio {
-    /// 是否转载, 1-自制 2-转载
+    /// 稿件类型 + 是否禁止转载。投稿页的写法：
+    /// 1 = 自制且禁止转载，2 = 转载，3 = 自制且允许转载。
+    /// （开放平台文档只写了 1 原创 / 2 转载，3 是网页投稿新加的「自制且允许转载」）
     #[cfg_attr(feature = "cli", clap(long, default_value = "1"))]
     #[builder(default = 1)]
     #[serde(default = "default_copyright")]

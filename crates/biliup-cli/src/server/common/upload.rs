@@ -1213,10 +1213,22 @@ pub(crate) fn studio_from_template(
     // 转载稿件在 B 站投稿页上无法再声明「自制」（选了「内容为转载」后那个授权声明
     // 就置灰了），这里跟着收敛，避免送出「转载 + 禁止转载」这种页面上选不出来的组合
     let is_repost = upload_config.copyright == Some(2);
+    let no_reprint = if is_repost {
+        0
+    } else {
+        upload_config.no_reprint.unwrap_or_default()
+    };
+    // 投稿页把「是否禁止转载」也编进了 copyright：1 = 自制且禁止转载，
+    // 3 = 自制且允许转载，2 = 转载。这里按同样的口径发，保证和网页投稿一致
+    let copyright = match upload_config.copyright {
+        Some(2) => Some(2u8),
+        Some(_) => Some(if no_reprint == 1 { 1u8 } else { 3u8 }),
+        None => None,
+    };
     Studio::builder()
         .desc(desc)
         .maybe_dtime(scheduled_publish_ts(upload_config.dtime, now_unix()))
-        .maybe_copyright(upload_config.copyright)
+        .maybe_copyright(copyright)
         .cover(upload_config.cover_path.clone().unwrap_or_default())
         .dynamic(upload_config.dynamic.clone().unwrap_or_default())
         .source(resolve_source(
@@ -1231,11 +1243,7 @@ pub(crate) fn studio_from_template(
         .videos(videos)
         .dolby(upload_config.dolby.unwrap_or_default())
         .lossless_music(upload_config.hires.unwrap_or_default())
-        .no_reprint(if is_repost {
-            0
-        } else {
-            upload_config.no_reprint.unwrap_or_default()
-        })
+        .no_reprint(no_reprint)
         // 创作声明：转载稿件一律带「内容为转载」（-2）——投稿页选了它之后其余声明
         // 都不可选，稿件也因此不能再声明自制；非转载按模板里选的，没选就是「无需标注」
         .maybe_creation_statement(
