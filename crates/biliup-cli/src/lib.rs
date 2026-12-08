@@ -346,6 +346,7 @@ fn to_upload_streamer_insert(
             })
             .transpose()?,
         tid_v2: streamer.tid_v2,
+        human_type2: streamer.human_type2,
         copyright: streamer.copyright,
         copyright_source: streamer.copyright_source.clone(),
         cover_path: streamer
@@ -391,6 +392,7 @@ fn has_upload_config(streamer: &StreamerConfig) -> bool {
     streamer.title.is_some()
         || streamer.tid.is_some()
         || streamer.tid_v2.is_some()
+        || streamer.human_type2.is_some()
         || streamer.copyright.is_some()
         || streamer.copyright_source.is_some()
         || streamer.cover_path.is_some()

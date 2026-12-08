@@ -107,6 +107,8 @@ export interface StudioEntity {
 	copyright_source: string;
 	tid: number;
 	tid_v2?: number | null;
+	/** 新版一级分区（投稿页的 human_type2，如 游戏 = 1008） */
+	human_type2?: number | null;
 	cover_path: string;
 	title: string;
 	description: string;

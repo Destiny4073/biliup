@@ -112,6 +112,15 @@ pub struct Studio {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recreate: Option<i8>,
 
+    /// 新版一级分区 ID（投稿页的 `human_type2`，如 游戏 = 1008）。
+    ///
+    /// 与老的 `tid` / `tid_v2` 并存：投稿页现在两个都发（`tid` 是历史二级 ID，
+    /// `human_type2` 才是创作中心认的一级分区）。单独用一个新字段是为了不让存量模板
+    /// 的 `tid` 被改写。
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_type2: Option<u32>,
+
     // #[clap(long, default_value = "0")]
     // pub act_reserve_create: u8,
     /// 是否开启杜比音效, 0-关闭 1-开启

@@ -1223,6 +1223,7 @@ pub(crate) fn studio_from_template(
         .tag(upload_config.tags.join(","))
         .maybe_tid(upload_config.tid)
         .maybe_tid_v2(upload_config.tid_v2)
+        .maybe_human_type2(upload_config.human_type2)
         .title(title)
         .videos(videos)
         .dolby(upload_config.dolby.unwrap_or_default())
@@ -1338,6 +1339,7 @@ mod tests {
             title: Some("title".into()),
             tid: Some(1),
             tid_v2: None,
+            human_type2: None,
             copyright: Some(1),
             copyright_source: None,
             cover_path: None,

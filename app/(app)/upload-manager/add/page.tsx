@@ -28,6 +28,7 @@ export default function Add() {
         copyright_source: values.copyright_source ?? '',
         tid: values.tid[1],
         tid_v2: values.tid_v2 ?? null,
+        human_type2: values.human_type2 ?? null,
         cover_path: values.cover_path ?? '',
         title: values.title ?? '',
         description: values.description ?? '',

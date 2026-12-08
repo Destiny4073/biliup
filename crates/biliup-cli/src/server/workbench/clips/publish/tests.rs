@@ -8,6 +8,7 @@ pub(crate) fn template() -> UploadStreamer {
         title: Some("{streamer} %Y-%m-%d 录播".into()),
         tid: Some(171),
         tid_v2: None,
+        human_type2: None,
         copyright: Some(1),
         copyright_source: None,
         cover_path: None,

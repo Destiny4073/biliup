@@ -482,6 +482,10 @@ pub struct StreamerConfig {
     #[serde(default)]
     pub tid_v2: Option<u32>,
 
+    /// 新版一级分区（投稿页的 human_type2，如 游戏 = 1008）
+    #[serde(default)]
+    pub human_type2: Option<u32>,
+
     /// 版权类型
     #[serde(default)]
     pub copyright: Option<u8>,

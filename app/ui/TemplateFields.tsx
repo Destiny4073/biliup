@@ -37,6 +37,41 @@ function delayFromDtime(dtime: any): { hours: number; minutes: number } {
   return { hours: 4, minutes: 0 }
 }
 
+/** 投稿页实际提交的新版一级分区（human_type2）。平台调整分区时以视频页的频道树为准 */
+const HUMAN_TYPE2_OPTIONS = [
+  { value: 1001, label: '影视' },
+  { value: 1002, label: '娱乐' },
+  { value: 1003, label: '音乐' },
+  { value: 1004, label: '舞蹈' },
+  { value: 1005, label: '动画' },
+  { value: 1006, label: '绘画' },
+  { value: 1007, label: '鬼畜' },
+  { value: 1008, label: '游戏' },
+  { value: 1009, label: '资讯' },
+  { value: 1010, label: '知识' },
+  { value: 1011, label: '人工智能' },
+  { value: 1012, label: '科技数码' },
+  { value: 1013, label: '汽车' },
+  { value: 1014, label: '时尚美妆' },
+  { value: 1015, label: '家装房产' },
+  { value: 1016, label: '户外潮流' },
+  { value: 1017, label: '健身' },
+  { value: 1018, label: '体育运动' },
+  { value: 1019, label: '手工' },
+  { value: 1020, label: '美食' },
+  { value: 1021, label: '小剧场' },
+  { value: 1022, label: '旅游出行' },
+  { value: 1023, label: '三农' },
+  { value: 1024, label: '动物' },
+  { value: 1025, label: '亲子' },
+  { value: 1026, label: '健康' },
+  { value: 1027, label: '情感' },
+  { value: 1028, label: '神秘学' },
+  { value: 1029, label: 'vlog' },
+  { value: 1030, label: '生活兴趣' },
+  { value: 1031, label: '生活经验' },
+]
+
 type TemplateFieldsProps = FormFCChild<StudioEntity & { isDtime: boolean }> & {
   /** 替换「投稿账号」一栏（Fleet 控制面按节点上报的 mid 选账号，而不是本机的凭据文件） */
   accountField?: React.ReactNode
@@ -283,6 +318,15 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
             rules={[{ required: true }]}
           />
         )}
+        <Select
+          field="human_type2"
+          label="新版分区"
+          style={{ width: '100%', maxWidth: 272 }}
+          placeholder="选一个一级分区（投稿页实际提交的就是它）"
+          extraText="对应投稿页的 human_type2；上面的旧分区仍会一起提交，两者不一致时以这个为准"
+          optionList={HUMAN_TYPE2_OPTIONS}
+          showClear
+        />
         <InputNumber
           field="tid_v2"
           label="分区 tid_v2"
@@ -295,13 +339,13 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
           label="创作声明"
           style={{ width: '100%', maxWidth: 272 }}
           placeholder="不设置（B 站按「内容无需标注」处理）"
-          extraText="对应投稿页的「创作声明」，单选；选错会被 B 站按社区规则修正"
+          extraText="投稿页必选项。转载/禁止转载由上面的「类型」和「自制声明」控制，不在这里重复选"
           showClear
         >
           <Select.Option value={-1}>内容无需标注</Select.Option>
           <Select.Option value={1}>含AI生成内容</Select.Option>
           <Select.Option value={2}>含虚构演绎内容</Select.Option>
-          <Select.Option value={3}>含营销信息</Select.Option>
+          <Select.Option value={3}>内容含营销信息</Select.Option>
           <Select.Option value={4}>个人观点，仅供参考</Select.Option>
         </Select>
         <TagInput

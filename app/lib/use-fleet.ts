@@ -224,6 +224,7 @@ export interface FleetTemplate {
   title: string | null
   tid: number | null
   tid_v2: number | null
+  human_type2: number | null
   copyright: number | null
   copyright_source: string | null
   cover_path: string | null
