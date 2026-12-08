@@ -181,8 +181,9 @@ fn parse_extra_fields(s: &str) -> std::result::Result<HashMap<String, Value>, St
 
 /// 投稿页「创作声明」的取值。B 站接口里是 `creation_statement: {"id": N}`。
 ///
-/// 映射取自投稿页真实提交的请求体：`{"id": 4}` 对应「个人观点，仅供参考」。
-/// -1 内容无需标注 / 1 含AI生成内容 / 2 含虚构演绎内容 / 3 含营销信息 / 4 个人观点，仅供参考。
+/// 映射取自投稿页真实提交的请求体（两份草稿对比确认）：
+/// -1 内容无需标注 / 1 含AI生成内容 / 2 含虚构演绎内容 / 3 内容含营销信息 /
+/// 4 个人观点，仅供参考 / -2 内容为转载。
 /// 不传该字段时 B 站按「内容无需标注」处理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreationStatement {
@@ -195,6 +196,8 @@ impl CreationStatement {
     pub const FICTION: i32 = 2;
     pub const MARKETING: i32 = 3;
     pub const OPINION: i32 = 4;
+    /// 内容为转载：转载稿件必带的标签，投稿页在选「类型=转载」时一并提交
+    pub const REPOST: i32 = -2;
 
     pub fn new(id: i32) -> Self {
         Self { id }

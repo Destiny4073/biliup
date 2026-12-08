@@ -339,7 +339,7 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
           label="创作声明"
           style={{ width: '100%', maxWidth: 272 }}
           placeholder="不设置（B 站按「内容无需标注」处理）"
-          extraText="投稿页必选项。转载/禁止转载由上面的「类型」和「自制声明」控制，不在这里重复选"
+          extraText="投稿页必选。选「类型=转载」时会自动带上「内容为转载」；禁止转载由「自制声明」控制"
           showClear
         >
           <Select.Option value={-1}>内容无需标注</Select.Option>

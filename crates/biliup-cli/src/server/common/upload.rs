@@ -1229,9 +1229,15 @@ pub(crate) fn studio_from_template(
         .dolby(upload_config.dolby.unwrap_or_default())
         .lossless_music(upload_config.hires.unwrap_or_default())
         .no_reprint(upload_config.no_reprint.unwrap_or_default())
-        // 创作声明：不填就不提交该字段，B 站按「内容无需标注」处理
+        // 创作声明：模板没选时，转载稿件自动带上「内容为转载」——B 站发布的 6 类必选
+        // 内容标签之一，转发的稿件少了它会被社区规则补标
         .maybe_creation_statement(
-            upload_config.creation_statement.map(CreationStatement::new),
+            upload_config
+                .creation_statement
+                .or_else(|| {
+                    (upload_config.copyright == Some(2)).then_some(CreationStatement::REPOST)
+                })
+                .map(CreationStatement::new),
         )
         // 二创：-1 允许 / 1 不允许。不提交时 B 站会落成「不允许」，
         // 所以只要模板选过，就必须显式发出去
