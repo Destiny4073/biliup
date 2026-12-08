@@ -85,6 +85,8 @@ const Edit = () => {
     charging_pay: data.charging_pay === 1,
     no_reprint: data.no_reprint === 1,
     allow_recreate: data.allow_recreate === true,
+    // 投稿页的默认项就是「内容无需标注」，老模板存的是 null，回显时补上
+    creation_statement: data.creation_statement ?? -1,
     is_only_self: data.is_only_self === 1,
     isDtime: data.dtime ? true : false,
   }

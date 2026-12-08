@@ -1236,13 +1236,15 @@ pub(crate) fn studio_from_template(
         } else {
             upload_config.no_reprint.unwrap_or_default()
         })
-        // 创作声明：模板没选时，转载稿件自动带上「内容为转载」——B 站发布的 6 类必选
-        // 内容标签之一，转发的稿件少了它会被社区规则补标
+        // 创作声明：转载稿件一律带「内容为转载」（-2）——投稿页选了它之后其余声明
+        // 都不可选，稿件也因此不能再声明自制；非转载按模板里选的，没选就是「无需标注」
         .maybe_creation_statement(
-            upload_config
-                .creation_statement
-                .or_else(|| is_repost.then_some(CreationStatement::REPOST))
-                .map(CreationStatement::new),
+            (if is_repost {
+                Some(CreationStatement::REPOST)
+            } else {
+                upload_config.creation_statement
+            })
+            .map(CreationStatement::new),
         )
         // 二创：-1 允许 / 1 不允许。不提交时 B 站会落成「不允许」，
         // 所以只要模板选过，就必须显式发出去

@@ -298,13 +298,25 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
             <span style={{ flexShrink: 0 }}>转载</span>
             <Input
               field="copyright_source"
-              onClick={() => formApi.setValue('copyright', 2)}
+              onClick={() => {
+                formApi.setValue('copyright', 2)
+                // 转载时声明固定为「内容为转载」，对应的下拉会被禁用，这里清掉旧选择
+                formApi.setValue('creation_statement', undefined)
+              }}
               placeholder="转载视频请注明来源（例：转自http://www.xx.com/yy）注明来源会更快地通过审核哦"
               noLabel
               fieldStyle={{ padding: 0, marginLeft: 12, flex: 1, minWidth: 0, maxWidth: 560 }}
             />
           </Radio>
-          <div onClick={() => formApi.setValue('copyright_source', '')}>
+          <div
+            onClick={() => {
+              formApi.setValue('copyright_source', '')
+              // 从转载切回自制时，把声明恢复成投稿页的默认项
+              if (formApi.getValue('creation_statement') === undefined) {
+                formApi.setValue('creation_statement', -1)
+              }
+            }}
+          >
             <Radio value={1}>自制</Radio>
           </div>
         </RadioGroup>
@@ -348,8 +360,14 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
           field="creation_statement"
           label="创作声明"
           style={{ width: '100%', maxWidth: 272 }}
-          placeholder="不设置（B 站按「内容无需标注」处理）"
-          extraText="投稿页必选。选「类型=转载」时自动带上「内容为转载」，且不能再声明自制"
+          initValue={-1}
+          disabled={values.copyright === 2}
+          placeholder={values.copyright === 2 ? '转载稿件固定为「内容为转载」' : '不设置（B 站按「内容无需标注」处理）'}
+          extraText={
+            values.copyright === 2
+              ? '转载时 B 站 会自动带上「内容为转载」，不能再选其它声明'
+              : '投稿页必选，默认「内容无需标注」'
+          }
           showClear
         >
           <Select.Option value={-1}>内容无需标注</Select.Option>
