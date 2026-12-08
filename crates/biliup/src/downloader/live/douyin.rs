@@ -144,6 +144,8 @@ impl<'a> DouyinLive<'a> {
         let cover = first_url(room_info.pointer("/cover/url_list")).unwrap_or_default();
         // web 与 H5 两个接口的房间对象里都带 owner.avatar_thumb
         let avatar_url = first_url(room_info.pointer("/owner/avatar_thumb/url_list"));
+        // 弹幕要用内部房间号，长链接路径此前只拿到 web_rid，这里补上
+        self.remember_room_id(&room_info);
 
         Ok(LiveStatus::Live {
             stream: Box::new(LiveStream {
@@ -499,25 +501,41 @@ impl<'a> DouyinLive<'a> {
         ])
     }
 
+    /// 记下内部房间号（`id_str`）。
+    ///
+    /// 弹幕 WebSocket 的 `room_id` 参数要的是这个内部号：实测用 web_rid
+    /// （直播间地址里的数字）也能握手成功，但服务端只推房间级消息，一条
+    /// 聊天都收不到。短链路径由 H5 房间对象提供，长链接路径此前只有
+    /// web_rid，只能从 web 端房间对象里补。
+    fn remember_room_id(&mut self, room_info: &Value) {
+        if self.room_id.is_some() {
+            return;
+        }
+        if let Some(room_id) = room_info
+            .get("id_str")
+            .and_then(Value::as_str)
+            .filter(|room_id| !room_id.is_empty())
+        {
+            self.room_id = Some(room_id.to_string());
+        }
+    }
+
     fn danmaku_source(&self) -> Option<DanmakuSource> {
         if !self.douyin_danmaku {
             return None;
         }
-        // 弹幕端按 URL 认平台（只匹配 live.douyin.com），房间号也只接受
-        // live.douyin.com/{web_rid} 里的数字。短链和 www.douyin.com/live/…
-        // 都会在 create_platform 处 UnsupportedPlatform，整场录不到弹幕，
-        // 所以这里统一归一化到 web 端直播间地址。
-        let (url, room_id) = match self.web_rid.as_deref() {
-            Some(web_rid) => (
-                format!("{DOUYIN_LIVE_URL}{web_rid}"),
-                Some(web_rid.to_string()),
-            ),
-            None => (self.url.clone(), self.room_id.clone()),
+        // 弹幕端按 URL 认平台（只匹配 live.douyin.com），所以短链和
+        // www.douyin.com/live/… 都要归一化到 web 端直播间地址。
+        // 但 room_id 必须保持内部房间号（id_str）：弹幕 WS 传 web_rid
+        // 只会收到房间级消息，聊天一条都收不到。
+        let url = match self.web_rid.as_deref() {
+            Some(web_rid) => format!("{DOUYIN_LIVE_URL}{web_rid}"),
+            None => self.url.clone(),
         };
         Some(DanmakuSource {
             platform: "douyin".to_string(),
             url,
-            room_id,
+            room_id: self.room_id.clone(),
             cookie: (!self.cookie.is_empty()).then_some(self.cookie.clone()),
             raw: false,
             detail: false,
@@ -1150,7 +1168,8 @@ mod tests {
         assert!(!h5_heartbeat_stale(&room_info, now));
     }
 
-    /// 弹幕端只认 live.douyin.com/{web_rid}：短链要先归一化，否则弹幕起不来
+    /// 弹幕端只认 live.douyin.com/{web_rid}：短链要先归一化，否则弹幕起不来。
+    /// 但 room_id 必须留内部房间号 —— 传 web_rid 能握手成功，聊天却一条收不到。
     #[test]
     fn danmaku_url_is_normalized_to_web_rid() {
         let cache = Mutex::new(None);
@@ -1162,7 +1181,26 @@ mod tests {
 
         let source = live.danmaku_source().unwrap();
         assert_eq!(source.url, "https://live.douyin.com/472432553364");
-        assert_eq!(source.room_id.as_deref(), Some("472432553364"));
+        assert_eq!(source.room_id.as_deref(), Some("7716755481649285924"));
+    }
+
+    /// 长链接路径只有 web_rid，内部房间号要从 web 端房间对象补
+    #[test]
+    fn room_id_is_filled_from_web_room_object() {
+        let cache = Mutex::new(None);
+        let mut live = live("origin", "flv", &cache);
+        live.web_rid = Some("660473662824".into());
+        assert!(live.room_id.is_none());
+
+        live.remember_room_id(&serde_json::json!({
+            "id_str": "7716976812580670234",
+            "status": 2,
+        }));
+        assert_eq!(live.room_id.as_deref(), Some("7716976812580670234"));
+
+        // 已有内部号时不覆盖（短链 H5 已给出正确值）
+        live.remember_room_id(&serde_json::json!({"id_str": "1"}));
+        assert_eq!(live.room_id.as_deref(), Some("7716976812580670234"));
     }
 
     #[test]
