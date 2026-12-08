@@ -234,6 +234,8 @@ export interface FleetTemplate {
   hires: number | null
   charging_pay: number | null
   no_reprint: number | null
+  creation_statement: number | null
+  allow_recreate: boolean | null
   is_only_self: number | null
   uploader: string | null
   account_mid: number | null

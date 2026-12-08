@@ -84,6 +84,7 @@ const Edit = () => {
       .concat(flagOn(data.up_selection_reply) ? ['up_selection_reply'] : []),
     charging_pay: data.charging_pay === 1,
     no_reprint: data.no_reprint === 1,
+    allow_recreate: data.allow_recreate === true,
     is_only_self: data.is_only_self === 1,
     isDtime: data.dtime ? true : false,
   }
@@ -111,6 +112,8 @@ const Edit = () => {
         up_close_danmu: values?.interaction.includes('up_close_danmu') ? 1 : 0,
         charging_pay: values?.charging_pay ? 1 : 0,
         no_reprint: values?.no_reprint ? 1 : 0,
+        creation_statement: values?.creation_statement ?? null,
+        allow_recreate: values?.allow_recreate ?? null,
         is_only_self: values?.is_only_self ? 1 : 0,
         mission_id: values?.mission_id,
         dtime: values?.isDtime ? values?.dtime : null,

@@ -15,7 +15,7 @@ use crate::server::infrastructure::models::hook_step::{
 use crate::server::infrastructure::models::upload_streamer::UploadStreamer;
 use crate::server::workbench::retention::Retention;
 use async_channel::Receiver;
-use biliup::bilibili::{BiliBili, Credit, ResponseData, Studio, Video};
+use biliup::bilibili::{BiliBili, CreationStatement, Credit, ResponseData, Studio, Video};
 use biliup::client::StatelessClient;
 use biliup::credential::login_by_cookies;
 use biliup::error::Kind;
@@ -1226,8 +1226,19 @@ pub(crate) fn studio_from_template(
         .title(title)
         .videos(videos)
         .dolby(upload_config.dolby.unwrap_or_default())
-        // .lossless_music(upload_config.)
+        .lossless_music(upload_config.hires.unwrap_or_default())
         .no_reprint(upload_config.no_reprint.unwrap_or_default())
+        // 创作声明：不填就不提交该字段，B 站按「内容无需标注」处理
+        .maybe_creation_statement(
+            upload_config.creation_statement.map(CreationStatement::new),
+        )
+        // 二创：-1 允许 / 1 不允许。不提交时 B 站会落成「不允许」，
+        // 所以只要模板选过，就必须显式发出去
+        .maybe_recreate(
+            upload_config
+                .allow_recreate
+                .map(|allow| if allow { -1 } else { 1 }),
+        )
         .charging_pay(upload_config.charging_pay.unwrap_or_default())
         .up_close_reply(upload_config.up_close_reply.unwrap_or_default())
         .up_selection_reply(upload_config.up_selection_reply.unwrap_or_default())
@@ -1337,6 +1348,8 @@ mod tests {
             hires: None,
             charging_pay: None,
             no_reprint: None,
+            creation_statement: None,
+            allow_recreate: None,
             is_only_self: None,
             uploader: None,
             user_cookie: Some("cookies.json".into()),

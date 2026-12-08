@@ -149,6 +149,10 @@ pub struct TemplateSpec {
     #[serde(default)]
     pub no_reprint: Option<u8>,
     #[serde(default)]
+    pub creation_statement: Option<i32>,
+    #[serde(default)]
+    pub allow_recreate: Option<bool>,
+    #[serde(default)]
     pub is_only_self: Option<u8>,
     #[serde(default)]
     pub uploader: Option<String>,

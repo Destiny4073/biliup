@@ -368,6 +368,8 @@ fn to_upload_streamer_insert(
         hires: streamer.hires,
         charging_pay: streamer.charging_pay,
         no_reprint: streamer.no_reprint,
+        creation_statement: streamer.creation_statement,
+        allow_recreate: streamer.allow_recreate,
         uploader,
         user_cookie: streamer.user_cookie.clone(),
         tags: streamer.tags.clone().unwrap_or_default(),
@@ -400,6 +402,8 @@ fn has_upload_config(streamer: &StreamerConfig) -> bool {
         || streamer.hires.is_some()
         || streamer.charging_pay.is_some()
         || streamer.no_reprint.is_some()
+        || streamer.creation_statement.is_some()
+        || streamer.allow_recreate.is_some()
         || streamer.up_selection_reply.is_some()
         || streamer.up_close_reply.is_some()
         || streamer.up_close_danmu.is_some()

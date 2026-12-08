@@ -34,6 +34,7 @@ function toForm(template: FleetTemplate | null, typeTree: TypeTree | undefined) 
       .concat(template.up_selection_reply === 1 ? ['up_selection_reply'] : []),
     charging_pay: template.charging_pay === 1,
     no_reprint: template.no_reprint === 1,
+    allow_recreate: template.allow_recreate === true,
     is_only_self: template.is_only_self === 1,
     isDtime: Boolean(template.dtime),
   }
@@ -60,6 +61,8 @@ function fromForm(values: Record<string, any>): TemplateInput {
     up_close_danmu: flag(values.interaction, 'up_close_danmu'),
     charging_pay: values.charging_pay ? 1 : 0,
     no_reprint: values.no_reprint ? 1 : 0,
+    creation_statement: values.creation_statement ?? null,
+    allow_recreate: values.allow_recreate ?? null,
     is_only_self: values.is_only_self ? 1 : 0,
     dtime: values.isDtime ? (values.dtime ?? null) : null,
     credits: values.credits ?? null,

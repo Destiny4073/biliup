@@ -70,6 +70,8 @@ struct TemplateRow {
     hires: Option<u8>,
     charging_pay: Option<u8>,
     no_reprint: Option<u8>,
+    creation_statement: Option<i32>,
+    allow_recreate: Option<bool>,
     is_only_self: Option<u8>,
     uploader: Option<String>,
     account_mid: Option<i64>,
@@ -102,6 +104,8 @@ impl From<TemplateRow> for Template {
                 hires: row.hires,
                 charging_pay: row.charging_pay,
                 no_reprint: row.no_reprint,
+                creation_statement: row.creation_statement,
+                allow_recreate: row.allow_recreate,
                 is_only_self: row.is_only_self,
                 uploader: row.uploader,
                 account_mid: row.account_mid.and_then(|mid| u64::try_from(mid).ok()),
@@ -119,7 +123,8 @@ impl From<TemplateRow> for Template {
 }
 
 const TEMPLATE_COLUMNS: &str = "template_name, title, tid, tid_v2, copyright, copyright_source, cover_path, \
-     description, dynamic, dtime, dolby, hires, charging_pay, no_reprint, is_only_self, uploader, \
+     description, dynamic, dtime, dolby, hires, charging_pay, no_reprint, creation_statement, \
+     allow_recreate, is_only_self, uploader, \
      account_mid, tags, credits, up_selection_reply, up_close_reply, up_close_danmu, extra_fields";
 
 fn bind_template<'q>(
@@ -141,6 +146,8 @@ fn bind_template<'q>(
         .bind(spec.hires)
         .bind(spec.charging_pay)
         .bind(spec.no_reprint)
+        .bind(spec.creation_statement)
+        .bind(spec.allow_recreate)
         .bind(spec.is_only_self)
         .bind(&spec.uploader)
         .bind(spec.account_mid.map(|mid| mid as i64))
@@ -176,7 +183,7 @@ pub async fn insert_template<'e>(
 ) -> AppResult<Template> {
     let sql = format!(
         "INSERT INTO fleet_templates ({TEMPLATE_COLUMNS}, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"
     );
     let row = bind_template(sqlx::query_as(&sql), spec)
         .bind(now)

@@ -102,6 +102,16 @@ pub struct Studio {
     #[serde(default)]
     pub mission_id: Option<u32>,
 
+    /// 创作声明（投稿页「创作声明」，单选）。B 站存的是 `{"id": N}`，见 [`CreationStatement`]
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation_statement: Option<CreationStatement>,
+
+    /// 是否允许二创：-1 允许，1 不允许。不传时 B 站按「不允许」落库
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recreate: Option<i8>,
+
     // #[clap(long, default_value = "0")]
     // pub act_reserve_create: u8,
     /// 是否开启杜比音效, 0-关闭 1-开启
@@ -158,6 +168,28 @@ pub struct Studio {
 #[cfg(feature = "cli")]
 fn parse_extra_fields(s: &str) -> std::result::Result<HashMap<String, Value>, String> {
     serde_json::from_str(s).map_err(|e| e.to_string())
+}
+
+/// 投稿页「创作声明」的取值。B 站接口里是 `creation_statement: {"id": N}`。
+///
+/// 映射取自投稿页真实提交的请求体：`{"id": 4}` 对应「个人观点，仅供参考」。
+/// -1 内容无需标注 / 1 含AI生成内容 / 2 含虚构演绎内容 / 3 含营销信息 / 4 个人观点，仅供参考。
+/// 不传该字段时 B 站按「内容无需标注」处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreationStatement {
+    pub id: i32,
+}
+
+impl CreationStatement {
+    pub const NONE: i32 = -1;
+    pub const AI: i32 = 1;
+    pub const FICTION: i32 = 2;
+    pub const MARKETING: i32 = 3;
+    pub const OPINION: i32 = 4;
+
+    pub fn new(id: i32) -> Self {
+        Self { id }
+    }
 }
 
 fn default_copyright() -> u8 {

@@ -520,6 +520,14 @@ pub struct StreamerConfig {
     #[serde(default)]
     pub no_reprint: Option<u8>,
 
+    /// 创作声明 id：-1 无需标注 / 1 含AI生成 / 2 含虚构演绎 / 3 含营销信息 / 4 个人观点
+    #[serde(default)]
+    pub creation_statement: Option<i32>,
+
+    /// 是否允许二创（不填按 B 站默认，视为不允许）
+    #[serde(default)]
+    pub allow_recreate: Option<bool>,
+
     #[serde(default)]
     pub up_selection_reply: Option<u8>,
 

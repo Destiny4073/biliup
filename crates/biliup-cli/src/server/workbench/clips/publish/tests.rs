@@ -18,6 +18,8 @@ pub(crate) fn template() -> UploadStreamer {
         hires: None,
         charging_pay: None,
         no_reprint: None,
+        creation_statement: None,
+        allow_recreate: None,
         is_only_self: None,
         uploader: None,
         user_cookie: Some("cookies.json".into()),

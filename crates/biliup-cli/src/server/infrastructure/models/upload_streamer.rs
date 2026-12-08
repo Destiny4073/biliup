@@ -37,6 +37,10 @@ pub struct UploadStreamer {
     pub charging_pay: Option<u8>,
     /// 禁止转载
     pub no_reprint: Option<u8>,
+    /// 创作声明 id（-1 无需标注 / 1 含AI生成 / 2 含虚构演绎 / 3 含营销信息 / 4 个人观点）
+    pub creation_statement: Option<i32>,
+    /// 允许二创
+    pub allow_recreate: Option<bool>,
     /// 仅自己可见
     pub is_only_self: Option<u8>,
     /// 上传者
@@ -78,6 +82,8 @@ pub struct InsertUploadStreamer {
     pub hires: Option<u8>,
     pub charging_pay: Option<u8>,
     pub no_reprint: Option<u8>,
+    pub creation_statement: Option<i32>,
+    pub allow_recreate: Option<bool>,
     pub uploader: Option<String>,
     pub user_cookie: Option<String>,
     #[ormlite(json)]

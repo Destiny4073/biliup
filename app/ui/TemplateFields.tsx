@@ -121,6 +121,11 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
         <Form.Select.Option value="Noop">Noop</Form.Select.Option>
       </Form.Select>
       <Switch field="no_reprint" label="自制声明" />
+      <Switch
+        field="allow_recreate"
+        label="允许二创"
+        extraText="关掉时投稿会显式提交「不允许二创」；以前不提交这个字段，B 站也按不允许处理"
+      />
       <Switch field="is_only_self" label="仅自己可见" />
       <Form.Switch field="charging_pay" label="开启充电面板" />
       <ArrayField field="credits">
@@ -285,6 +290,20 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
           placeholder="可选，新版分区 ID"
           extraText="对应 B 站 tid_v2；不填则仅使用上方分区"
         />
+        <Select
+          field="creation_statement"
+          label="创作声明"
+          style={{ width: '100%', maxWidth: 272 }}
+          placeholder="不设置（B 站按「内容无需标注」处理）"
+          extraText="对应投稿页的「创作声明」，单选；选错会被 B 站按社区规则修正"
+          showClear
+        >
+          <Select.Option value={-1}>内容无需标注</Select.Option>
+          <Select.Option value={1}>含AI生成内容</Select.Option>
+          <Select.Option value={2}>含虚构演绎内容</Select.Option>
+          <Select.Option value={3}>含营销信息</Select.Option>
+          <Select.Option value={4}>个人观点，仅供参考</Select.Option>
+        </Select>
         <TagInput
           max={12}
           maxLength={20}
