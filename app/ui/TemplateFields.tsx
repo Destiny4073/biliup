@@ -155,7 +155,11 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
         <Form.Select.Option value="biliup-rs">biliup-rs</Form.Select.Option>
         <Form.Select.Option value="Noop">Noop</Form.Select.Option>
       </Form.Select>
-      <Switch field="no_reprint" label="自制声明" />
+      <Switch
+        field="no_reprint"
+        label={values.copyright === 2 ? '自制声明（转载稿件不可选）' : '自制声明'}
+        disabled={values.copyright === 2}
+      />
       <Switch
         field="allow_recreate"
         label="允许二创"
@@ -282,7 +286,13 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
           label="类型"
           direction="vertical"
           initValue={formApi.getValue('copyright') ?? 2}
-          extraText={<div style={{ fontSize: 14 }}>如不填写转载来源默认为直播间地址</div>}
+          extraText={
+            <div style={{ fontSize: 14 }}>
+              如不填写转载来源默认为直播间地址
+              <br />
+              转载稿件会带上「内容为转载」标签，不能再声明自制，也没有投币收益
+            </div>
+          }
         >
           <Radio value={2} style={{ alignItems: 'center', width: '100%' }} addonStyle={{ display: 'flex', alignItems: 'center', flex: 1, minWidth: 0 }}>
             <span style={{ flexShrink: 0 }}>转载</span>
@@ -339,7 +349,7 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
           label="创作声明"
           style={{ width: '100%', maxWidth: 272 }}
           placeholder="不设置（B 站按「内容无需标注」处理）"
-          extraText="投稿页必选。选「类型=转载」时会自动带上「内容为转载」；禁止转载由「自制声明」控制"
+          extraText="投稿页必选。选「类型=转载」时自动带上「内容为转载」，且不能再声明自制"
           showClear
         >
           <Select.Option value={-1}>内容无需标注</Select.Option>

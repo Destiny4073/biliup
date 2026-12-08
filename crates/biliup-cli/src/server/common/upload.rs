@@ -1210,6 +1210,9 @@ pub(crate) fn studio_from_template(
     // B 站稿件标题上限 80 字。标题模板带上视频原标题后很容易超限，超了投稿会直接报错，
     // 这里按字符数截断（与上传文件名用的 `Video::truncate_title` 同一套规则）。
     let title = Video::truncate_title(&recorder.format_title(), 80);
+    // 转载稿件在 B 站投稿页上无法再声明「自制」（选了「内容为转载」后那个授权声明
+    // 就置灰了），这里跟着收敛，避免送出「转载 + 禁止转载」这种页面上选不出来的组合
+    let is_repost = upload_config.copyright == Some(2);
     Studio::builder()
         .desc(desc)
         .maybe_dtime(scheduled_publish_ts(upload_config.dtime, now_unix()))
@@ -1228,15 +1231,17 @@ pub(crate) fn studio_from_template(
         .videos(videos)
         .dolby(upload_config.dolby.unwrap_or_default())
         .lossless_music(upload_config.hires.unwrap_or_default())
-        .no_reprint(upload_config.no_reprint.unwrap_or_default())
+        .no_reprint(if is_repost {
+            0
+        } else {
+            upload_config.no_reprint.unwrap_or_default()
+        })
         // 创作声明：模板没选时，转载稿件自动带上「内容为转载」——B 站发布的 6 类必选
         // 内容标签之一，转发的稿件少了它会被社区规则补标
         .maybe_creation_statement(
             upload_config
                 .creation_statement
-                .or_else(|| {
-                    (upload_config.copyright == Some(2)).then_some(CreationStatement::REPOST)
-                })
+                .or_else(|| is_repost.then_some(CreationStatement::REPOST))
                 .map(CreationStatement::new),
         )
         // 二创：-1 允许 / 1 不允许。不提交时 B 站会落成「不允许」，
