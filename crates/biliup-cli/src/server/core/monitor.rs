@@ -300,7 +300,7 @@ impl Monitor {
 
                 info!("成功开始录制 {}", url);
             }
-            Ok(LiveStatus::Offline) => {
+            Ok(LiveStatus::Offline | LiveStatus::Ended) => {
                 drop(download_slot);
                 // 探测结果推翻了上一轮的策略判定，清掉以免界面停在旧原因上
                 room.set_rejection(None);

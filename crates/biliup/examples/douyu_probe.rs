@@ -163,7 +163,7 @@ async fn run(options: Options) -> Result<(), &'static str> {
         .map_err(|_| "douyu_stream_check_failed")?
     {
         LiveStatus::Live { stream } => stream,
-        LiveStatus::Offline => {
+        LiveStatus::Offline | LiveStatus::Ended => {
             println!(
                 "{}",
                 json!({"room": options.room, "requested_codec": options.codec,

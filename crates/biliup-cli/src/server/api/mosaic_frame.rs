@@ -156,7 +156,7 @@ pub async fn get_mosaic_frame(
             .ok_or(FrameError::Unsupported)?;
         let stream = match plugin.check_stream(live_request(&worker)).await {
             Ok(LiveStatus::Live { stream }) => stream,
-            Ok(LiveStatus::Offline) => return Err(FrameError::Offline),
+            Ok(LiveStatus::Offline | LiveStatus::Ended) => return Err(FrameError::Offline),
             Err(_) => return Err(FrameError::Failed),
         };
         // A monitor may have begun recording while we queried the platform.

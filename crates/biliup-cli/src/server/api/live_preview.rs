@@ -410,7 +410,7 @@ pub async fn get_live_url(
     };
     let fresh = match plugin.check_stream(live_request(&worker)).await {
         Ok(LiveStatus::Live { stream }) => stream,
-        Ok(LiveStatus::Offline) => {
+        Ok(LiveStatus::Offline | LiveStatus::Ended) => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "平台返回未开播，取不到新直链",

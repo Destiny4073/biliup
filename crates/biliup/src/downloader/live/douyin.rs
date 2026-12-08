@@ -23,6 +23,9 @@ const DOUYIN_UNION_REGISTER_URL: &str = "https://ttwid.bytedance.com/ttwid/union
 const DOUYIN_BASE_URL: &str = "https://www.douyin.com";
 const DOUYIN_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
 const DEFAULT_TTWID: &str = "1%7Cu7ogdHsSmHtxbt4hjDCNvcLfVJz78CTM0TTWU8Hio8w%7C1751545220%7C18aac967e501e9d6c13384335ced3523c46a0b1cc4535c7213bc2506a7f462c8";
+/// H5 房间心跳（`last_ping_time`）允许落后的秒数。直播中这个字段只会落后几十秒，
+/// 停更超过这个窗口才算真的下播；阈值同时决定下播后多录的垫片长度。
+const LIVE_PING_GRACE_SECS: i64 = 300;
 
 pub struct Douyin {
     re: Regex,
@@ -73,6 +76,9 @@ struct DouyinLive<'a> {
     web_rid: Option<String>,
     room_id: Option<String>,
     sec_uid: Option<String>,
+    /// 最近一次房间信息来自 H5 reflow 接口（而不是 web 端），
+    /// 用于判断「取不到流」时还有没有另一条接口可以兜底。
+    from_h5: bool,
     ttwid_cache: &'a Mutex<Option<String>>,
 }
 
@@ -92,6 +98,7 @@ impl<'a> DouyinLive<'a> {
             web_rid: None,
             room_id: None,
             sec_uid: None,
+            from_h5: false,
             ttwid_cache,
         }
     }
@@ -99,12 +106,36 @@ impl<'a> DouyinLive<'a> {
     async fn check_stream(&mut self) -> LiveResult<LiveStatus> {
         self.ensure_cookie().await;
         if !self.resolve_room_keys().await? {
-            return Ok(LiveStatus::Offline);
+            return Ok(LiveStatus::Ended);
         }
-        let Some(room_info) = self.get_room_info().await? else {
-            return Ok(LiveStatus::Offline);
+        let Some(mut room_info) = self.get_room_info().await? else {
+            return Ok(LiveStatus::Ended);
         };
-        let raw_stream_url = self.select_stream_url(&room_info)?;
+        let raw_stream_url = match self.select_stream_url(&room_info) {
+            Ok(url) => url,
+            // 开播初期 web 端房间可能已经 status=2 但还没给出 stream_url，
+            // 这时改用 H5 接口再取一次（手机分享短链走的正是这条路）。
+            Err(err) if !self.from_h5 => {
+                warn!(
+                    name = %self.name,
+                    url = %self.url,
+                    error = %err,
+                    "web 端未取到直播流，改用 H5 接口"
+                );
+                let response = self.get_h5_room_info().await?;
+                let h5_room = response
+                    .pointer("/data/room")
+                    .cloned()
+                    .ok_or_else(|| LiveError::custom("抖音 H5 接口未返回房间信息"))?;
+                if h5_room.get("status").and_then(Value::as_i64) != Some(2) {
+                    return Ok(LiveStatus::Ended);
+                }
+                let url = self.select_stream_url(&h5_room)?;
+                room_info = h5_room;
+                url
+            }
+            Err(err) => return Err(err),
+        };
         let title = room_info
             .get("title")
             .and_then(Value::as_str)
@@ -305,6 +336,16 @@ impl<'a> DouyinLive<'a> {
             {
                 self.sec_uid = Some(sec_uid.to_string());
             }
+            // 开播初期 web 端偶尔不带 data.user，退回房间里的 owner.sec_uid：
+            // H5 兜底要拿它当入参，缺了就只能干等 web 端恢复。
+            if self.sec_uid.is_none()
+                && let Some(sec_uid) = response
+                    .pointer("/data/data/0/owner/sec_uid")
+                    .and_then(Value::as_str)
+                    .filter(|sec_uid| !sec_uid.is_empty())
+            {
+                self.sec_uid = Some(sec_uid.to_string());
+            }
             if response.pointer("/data/user").is_none() {
                 let prompts = response
                     .pointer("/data/prompts")
@@ -329,6 +370,9 @@ impl<'a> DouyinLive<'a> {
             .and_then(Value::as_array)
             .and_then(|data| data.first())
             .cloned();
+        // 只有 H5 reflow 接口返回的房间对象才带 last_ping_time 且语义可用，
+        // 该判定只对 H5 结果生效，web 端房间不受影响。
+        self.from_h5 = false;
 
         if room_info.is_none() {
             response = self.get_h5_room_info().await?;
@@ -340,6 +384,7 @@ impl<'a> DouyinLive<'a> {
                 self.web_rid = Some(web_rid.to_string());
             }
             room_info = response.pointer("/data/room").cloned();
+            self.from_h5 = room_info.is_some();
         }
 
         let Some(room_info) = room_info else {
@@ -348,17 +393,16 @@ impl<'a> DouyinLive<'a> {
         if room_info.get("status").and_then(Value::as_i64) != Some(2) {
             return Ok(None);
         }
-        // 下播后抖音会在回放房间写入 finish_time（结束时间戳），且 reflow 回放流
-        // 的 URL 携带 rtm_expr_tag=reflow_room_info 标记，二者均表明直播已结束。
-        // 此时接口仍可能返回 status=2 与可拉取的回放流，需在此判定为未开播，
-        // 避免 monitor 循环误判"直播中"并反复录制垫片流。
-        if room_info
-            .get("finish_time")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            > 0
-        {
-            return Ok(None);
+        // status=2 不代表在播：下播后的回放房间仍会返回 2 和可拉取的回放流。
+        // 但 finish_time 不能当判据——直播中的 H5 房间会持续刷新它（实测某些
+        // 直播间里它与 last_ping_time 完全相等，是心跳的副本），拿它判下播会
+        // 把正在直播的房间判成未开播。真正停下来的信号是心跳停更。
+        if self.from_h5 {
+            let now = Utc::now().timestamp();
+            if h5_heartbeat_stale(&room_info, now) {
+                debug!(name = %self.name, url = %self.url, "心跳停更，判定已下播");
+                return Ok(None);
+            }
         }
         self.room_id = room_info
             .get("id_str")
@@ -441,8 +485,9 @@ impl<'a> DouyinLive<'a> {
             .and_then(Value::as_str)
             .filter(|url| !url.is_empty())
             .map(|url| url.replace("http://", "https://"))
-            // 回放流 URL 携带 reflow 标记，直播已结束，拒绝作为直播流返回
-            .filter(|url| !url.contains("rtm_expr_tag=reflow_room_info"))
+            // 不用 rtm_expr_tag=reflow_room_info 判回放：该标记只说明 URL 由 reflow
+            // 接口下发，实测正在直播的房间同样带着它，据此过滤会把直播流一起拒掉。
+            // 是否还在播由 status + 心跳决定，是否还有数据交给拉流阶段。
             .ok_or_else(|| LiveError::custom("抖音可用直播流为空"))
     }
 
@@ -458,10 +503,21 @@ impl<'a> DouyinLive<'a> {
         if !self.douyin_danmaku {
             return None;
         }
+        // 弹幕端按 URL 认平台（只匹配 live.douyin.com），房间号也只接受
+        // live.douyin.com/{web_rid} 里的数字。短链和 www.douyin.com/live/…
+        // 都会在 create_platform 处 UnsupportedPlatform，整场录不到弹幕，
+        // 所以这里统一归一化到 web 端直播间地址。
+        let (url, room_id) = match self.web_rid.as_deref() {
+            Some(web_rid) => (
+                format!("{DOUYIN_LIVE_URL}{web_rid}"),
+                Some(web_rid.to_string()),
+            ),
+            None => (self.url.clone(), self.room_id.clone()),
+        };
         Some(DanmakuSource {
             platform: "douyin".to_string(),
-            url: self.url.clone(),
-            room_id: self.room_id.clone(),
+            url,
+            room_id,
             cookie: (!self.cookie.is_empty()).then_some(self.cookie.clone()),
             raw: false,
             detail: false,
@@ -473,6 +529,22 @@ impl<'a> DouyinLive<'a> {
             password: None,
         })
     }
+}
+
+/// H5 房间的心跳是否已经停更。
+///
+/// 只认 `last_ping_time`：直播中它只会落后几十秒，停更超过
+/// [`LIVE_PING_GRACE_SECS`] 才是真的没在播。心跳为 0 的房间不做硬判，
+/// 交给拉流阶段按有无数据收尾，免得把不写该字段的房间误杀。
+///
+/// 刻意不看 `finish_time`：直播中的 H5 房间也会持续刷新它（实测某些直播间里
+/// 它与 `last_ping_time` 完全相等），据此判下播会把在播的直播间判成未开播。
+fn h5_heartbeat_stale(room_info: &Value, now: i64) -> bool {
+    let ping = room_info
+        .get("last_ping_time")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    ping > 0 && now - ping > LIVE_PING_GRACE_SECS
 }
 
 /// 抖音图片字段形如 `{"url_list": ["https://...", ...]}`，取第一个非空地址
@@ -999,6 +1071,7 @@ mod tests {
             web_rid: None,
             room_id: None,
             sec_uid: None,
+            from_h5: false,
             ttwid_cache: cache,
         }
     }
@@ -1024,14 +1097,72 @@ mod tests {
         );
     }
 
+    /// `rtm_expr_tag=reflow_room_info` 只说明这条 URL 由 reflow 接口下发，
+    /// 实测正在直播的房间同样带着它（见 #1663 的误判），不能据此拒流。
+    /// 回放页由 status + last_ping_time 判定，不在这里拦。
     #[test]
-    fn replay_streams_are_rejected_instead_of_recorded() {
+    fn reflow_tagged_stream_url_is_accepted() {
         let cache = Mutex::new(None);
         let live = live("origin", "flv", &cache);
         let room = room(
-            r#"{"data":{"origin":{"main":{"flv":"https://cdn.example/live.flv?rtm_expr_tag=reflow_room_info"}}}}"#,
+            r#"{"data":{"origin":{"main":{"flv":"http://cdn.example/live.flv?rtm_expr_tag=reflow_room_info"}}}}"#,
         );
-        assert!(live.select_stream_url(&room).is_err());
+        assert_eq!(
+            live.select_stream_url(&room).unwrap(),
+            "https://cdn.example/live.flv?rtm_expr_tag=reflow_room_info"
+        );
+    }
+
+    /// 直播间实测样本：status=2 且 last_ping_time 落后几十秒 → 在播
+    #[test]
+    fn live_h5_room_with_fresh_heartbeat_is_not_stale() {
+        let now = 1_796_702_160;
+        let room_info = serde_json::json!({
+            "status": 2,
+            "create_time": now - 5024,
+            "last_ping_time": now - 28,
+            "finish_time": now - 28,
+        });
+        assert!(!h5_heartbeat_stale(&room_info, now));
+    }
+
+    /// 回归 #1663：直播中 finish_time 也会 >0（与心跳等值），不能据此判下播
+    #[test]
+    fn recent_finish_time_alone_does_not_mean_offline() {
+        let now = 1_796_702_160;
+        let room_info = serde_json::json!({"status": 2, "finish_time": now - 49});
+        assert!(!h5_heartbeat_stale(&room_info, now));
+    }
+
+    /// 心跳停更 → 已下播（回放页仍返回 status=2 的那种）
+    #[test]
+    fn stopped_heartbeat_means_offline() {
+        let now = 1_796_702_160;
+        let room_info = serde_json::json!({"status": 2, "last_ping_time": now - 3600});
+        assert!(h5_heartbeat_stale(&room_info, now));
+    }
+
+    /// 不写心跳的房间不硬判，交给拉流阶段收尾
+    #[test]
+    fn missing_heartbeat_is_not_treated_as_offline() {
+        let now = 1_796_702_160;
+        let room_info = serde_json::json!({"status": 2, "last_ping_time": 0});
+        assert!(!h5_heartbeat_stale(&room_info, now));
+    }
+
+    /// 弹幕端只认 live.douyin.com/{web_rid}：短链要先归一化，否则弹幕起不来
+    #[test]
+    fn danmaku_url_is_normalized_to_web_rid() {
+        let cache = Mutex::new(None);
+        let mut live = live("origin", "flv", &cache);
+        live.douyin_danmaku = true;
+        live.url = "https://v.douyin.com/_kHVP6Lvvmw/".into();
+        live.room_id = Some("7716755481649285924".into());
+        live.web_rid = Some("472432553364".into());
+
+        let source = live.danmaku_source().unwrap();
+        assert_eq!(source.url, "https://live.douyin.com/472432553364");
+        assert_eq!(source.room_id.as_deref(), Some("472432553364"));
     }
 
     #[test]
@@ -1141,7 +1272,7 @@ mod tests {
                     first.len()
                 );
             }
-            LiveStatus::Offline => {
+            LiveStatus::Offline | LiveStatus::Ended => {
                 panic!("测试直播间当前未开播：{test_url}");
             }
         }

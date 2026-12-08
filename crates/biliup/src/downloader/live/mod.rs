@@ -401,7 +401,13 @@ mod credential_debug_tests {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum LiveStatus {
     Live { stream: Box<LiveStream> },
+    /// 暂时没取到流（网络、风控、限流……），但平台没有给出否定答案。
+    /// 下载器可以按断流重连窗口等一等，主播掉线重连时还能接着录。
     Offline,
+    /// 平台明确表示这一场没有在播（房间状态非直播中、已下播、回放页）。
+    /// 与 [`LiveStatus::Offline`] 分开，下载器据此立刻收尾，不必占着
+    /// `delay` 打造的重连窗口空等——下播的主播不会在同一场里回来。
+    Ended,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

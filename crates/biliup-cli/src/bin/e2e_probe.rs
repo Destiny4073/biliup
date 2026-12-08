@@ -77,7 +77,7 @@ async fn main() -> AppResult<()> {
                         stream.stream_headers.len()
                     );
                 }
-                Ok(LiveStatus::Offline) => {
+                Ok(LiveStatus::Offline | LiveStatus::Ended) => {
                     offline += 1;
                     println!(
                         "[OFFLINE] plugin={} remark={} url={}",

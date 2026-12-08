@@ -793,7 +793,9 @@ mod tests {
             .expect("抖音开播检测不应返回硬错误");
         let stream = match status {
             LiveStatus::Live { stream } => stream,
-            LiveStatus::Offline => panic!("测试直播间当前未开播：{test_url}"),
+            LiveStatus::Offline | LiveStatus::Ended => {
+                panic!("测试直播间当前未开播：{test_url}")
+            }
         };
 
         let total_size = 2 * 1024 * 1024;

@@ -664,6 +664,11 @@ impl DownloadTask {
                     // 继续循环，重新执行下载
                     info!(url = url, "Stream went offline, stopping download");
                 }
+                Ok(LiveStatus::Ended) => {
+                    // 平台明确说这一场已经结束：直接收尾，不占用重连窗口重试
+                    info!(url = url, "Stream ended, stopping download");
+                    break components;
+                }
                 Err(e) => {
                     retry_count += 1;
                     // 继续循环，重新执行下载
@@ -817,6 +822,12 @@ impl DownloadTask {
                         return Some(*stream);
                     }
                     Ok(LiveStatus::Offline) => (),
+                    Ok(LiveStatus::Ended) => {
+                        // 平台明确说没在播：立刻收尾，不占着 delay 重连窗口空等。
+                        // 窗口留给「不确定」的掉线（主播短暂断流后还会回来）。
+                        info!(url = ctx.live_streamer().url, "直播已结束，停止重连");
+                        return None;
+                    }
                     Err(e) => warn!(url = ctx.live_streamer().url, error = ?e, "开播复检失败"),
                 }
                 immediate = false;
