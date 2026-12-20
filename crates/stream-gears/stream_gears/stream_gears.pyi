@@ -189,7 +189,6 @@ def upload(
     cookie_file: _StrPath,
     title: str,
     tid: int = 171,
-    tid_v2: Optional[int] = None,
     tag: str = "",
     copyright: int = 2,
     source: str = "",
@@ -217,7 +216,6 @@ def upload(
     :param cookie_file: cookie 文件路径
     :param title: 标题
     :param tid: 分区
-    :param tid_v2: 新版分区
     :param tag: 标签，英文逗号分隔
     :param copyright: 1 自制，2 转载
     :param source: 转载来源

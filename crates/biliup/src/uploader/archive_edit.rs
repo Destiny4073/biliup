@@ -22,9 +22,6 @@ pub struct ArchiveEdit {
     /// 投稿分区
     #[cfg_attr(feature = "cli", arg(long, value_parser = clap::value_parser!(u16).range(1..)))]
     pub tid: Option<u16>,
-    /// 新版投稿分区
-    #[cfg_attr(feature = "cli", arg(long, value_parser = clap::value_parser!(u32).range(1..)))]
-    pub tid_v2: Option<u32>,
     /// 1 自制，2 转载
     #[cfg_attr(feature = "cli", arg(long, value_parser = clap::value_parser!(u8).range(1..=2)))]
     pub copyright: Option<u8>,

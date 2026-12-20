@@ -252,12 +252,7 @@ export default function UploadManager() {
                       : undefined
                   }
                   tidName={tid?.name}
-                  tidHint={[
-                    tid ? `投稿分区：${tid.path}` : '投稿分区 tid',
-                    item.tid_v2 ? `tid_v2 ${item.tid_v2}` : null,
-                  ]
-                    .filter(Boolean)
-                    .join('；')}
+                  tidHint={tid ? `投稿分区：${tid.path}` : '投稿分区 tid'}
                   canSubmit={canSubmit}
                   canEdit={canEditTemplates}
                   managed={managedIds.has(item.id)}

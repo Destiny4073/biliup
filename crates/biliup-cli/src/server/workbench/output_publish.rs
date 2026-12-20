@@ -34,7 +34,6 @@ pub struct Fields {
     pub desc: Option<String>,
     pub tags: Option<Vec<String>>,
     pub tid: Option<u16>,
-    pub tid_v2: Option<u32>,
     pub copyright: Option<u8>,
     pub source: Option<String>,
     pub dtime: Option<u32>,
@@ -136,14 +135,14 @@ fn studio(template: &UploadStreamer, output: &Output, fields: Fields) -> Result<
     let desc=fields.desc.unwrap_or_else(||publish::render(template.description.as_deref().unwrap_or(""),&output.info,&vars));
     (studio.desc,studio.desc_v2)=desc_with_credits(desc,template.credits.as_ref());
     if let Some(tags)=fields.tags{studio.tag=tags.into_iter().map(|tag|tag.trim().to_owned()).filter(|tag|!tag.is_empty()).collect::<Vec<_>>().join(",")}
-    if let Some(tid)=fields.tid{studio.tid=tid;studio.tid_v2=fields.tid_v2;}
+    if let Some(tid)=fields.tid{studio.tid=tid;}
     if let Some(copyright)=fields.copyright{studio.copyright=copyright}
     if let Some(source)=fields.source{studio.source=source}
     if let Some(at)=fields.dtime{studio.dtime=(at!=0).then_some(at)}
     // Extra template fields must not silently replace the fields reviewed in this dialog.
     let extras=std::mem::take(&mut studio.extra_fields);
     let known=serde_json::to_value(&studio)?;
-    if extras.as_ref().is_some_and(|extras|extras.keys().any(|key|known.get(key).is_some()||matches!(key.as_str(),"tid_v2"|"dtime"|"aid"))) {
+    if extras.as_ref().is_some_and(|extras|extras.keys().any(|key|known.get(key).is_some()||matches!(key.as_str(),"dtime"|"aid"))) {
         return Err(invalid("模板额外字段与投稿字段冲突，请先修改模板"));
     }
     studio.extra_fields=extras;
@@ -176,7 +175,7 @@ pub async fn preview(pool: &ConnectionPool, jobs: &RenderJobs, kind: &str, outpu
         Some(id)
     }else{None};
     Ok(json!({"draft":draft,"expires_at":now+DRAFT_LIFETIME_MS,"file_name":output.name,"duration_ms":output.duration_ms,"template_name":template.template_name,
-        "studio":{"title":studio.title,"desc":studio.desc,"tags":studio.tag.split(',').collect::<Vec<_>>(),"tid":studio.tid,"tid_v2":studio.tid_v2,"copyright":studio.copyright,"source":studio.source,"dtime":studio.dtime,"dynamic":studio.dynamic,"only_self":studio.is_only_self==Some(1)},
+        "studio":{"title":studio.title,"desc":studio.desc,"tags":studio.tag.split(',').collect::<Vec<_>>(),"tid":studio.tid,"copyright":studio.copyright,"source":studio.source,"dtime":studio.dtime,"dynamic":studio.dynamic,"only_self":studio.is_only_self==Some(1)},
         "cover":cover,"cover_error":cover_problem,"problem":problem,"previous":previous}))
 }
 

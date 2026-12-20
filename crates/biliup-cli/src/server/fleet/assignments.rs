@@ -64,7 +64,6 @@ struct TemplateRow {
     template_name: String,
     title: Option<String>,
     tid: Option<u16>,
-    tid_v2: Option<u32>,
     copyright: Option<u8>,
     copyright_source: Option<String>,
     cover_path: Option<String>,
@@ -96,7 +95,6 @@ impl From<TemplateRow> for Template {
                 template_name: row.template_name,
                 title: row.title,
                 tid: row.tid,
-                tid_v2: row.tid_v2,
                 copyright: row.copyright,
                 copyright_source: row.copyright_source,
                 cover_path: row.cover_path,
@@ -123,7 +121,7 @@ impl From<TemplateRow> for Template {
     }
 }
 
-const TEMPLATE_COLUMNS: &str = "template_name, title, tid, tid_v2, copyright, copyright_source, cover_path, \
+const TEMPLATE_COLUMNS: &str = "template_name, title, tid, copyright, copyright_source, cover_path, \
      description, dynamic, dtime, dolby, hires, charging_pay, no_reprint, is_only_self, uploader, \
      account_mid, tags, credits, up_selection_reply, up_close_reply, up_close_danmu, extra_fields";
 
@@ -135,7 +133,6 @@ fn bind_template<'q>(
         .bind(&spec.template_name)
         .bind(&spec.title)
         .bind(spec.tid)
-        .bind(spec.tid_v2)
         .bind(spec.copyright)
         .bind(&spec.copyright_source)
         .bind(&spec.cover_path)

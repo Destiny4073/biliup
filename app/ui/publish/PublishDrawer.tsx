@@ -69,7 +69,6 @@ interface Form {
   desc: string
   tags: string[]
   tid: number | null
-  tidV2: number | null
   dtimeMode: DtimeMode
   dtimeAt: Date | null
   cover: CoverSource | null
@@ -82,7 +81,6 @@ function formOf(over: StudioOverride | undefined): Form {
     desc: o.desc ?? '',
     tags: o.tags ?? [],
     tid: o.tid ?? null,
-    tidV2: o.tid_v2 ?? null,
     dtimeMode: o.dtime === undefined ? 'template' : o.dtime === 0 ? 'now' : 'at',
     dtimeAt: o.dtime ? new Date(o.dtime * 1000) : null,
     cover: o.cover ?? null,
@@ -114,10 +112,7 @@ function overrideOf(form: Form): StudioOverride {
   if (form.title.trim()) over.title = form.title.trim()
   if (form.desc.trim()) over.desc = form.desc
   if (form.tags.length) over.tags = form.tags
-  if (form.tid !== null) {
-    over.tid = form.tid
-    if (form.tidV2 !== null) over.tid_v2 = form.tidV2
-  }
+  if (form.tid !== null) over.tid = form.tid
   if (form.dtimeMode === 'now') over.dtime = 0
   if (form.dtimeMode === 'at' && form.dtimeAt) over.dtime = Math.floor(form.dtimeAt.getTime() / 1000)
   if (form.cover) over.cover = form.cover
@@ -695,7 +690,7 @@ function DrawerBody({
                 showClear
                 onChange={(v) => {
                   const value = Array.isArray(v) ? v[v.length - 1] : v
-                  patch({ tid: typeof value === 'number' ? value : null, tidV2: null })
+                  patch({ tid: typeof value === 'number' ? value : null })
                 }}
                 style={{ width: '100%' }}
                 aria-label="分区"

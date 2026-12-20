@@ -7,7 +7,6 @@ pub(crate) fn template() -> UploadStreamer {
         template_name: "默认".into(),
         title: Some("{streamer} %Y-%m-%d 录播".into()),
         tid: Some(171),
-        tid_v2: None,
         copyright: Some(1),
         copyright_source: None,
         cover_path: None,
@@ -182,7 +181,6 @@ fn overrides_replace_template_fields() {
         desc: Some("来自 {url}".into()),
         tags: Some(vec![" 游戏 ".into(), "".into()]),
         tid: Some(17),
-        tid_v2: Some(2001),
         dtime: Some(1_900_000_000),
         cover: None,
     };
@@ -191,7 +189,7 @@ fn overrides_replace_template_fields() {
     assert_eq!(r.title, "名场面（主播%d）");
     assert_eq!(r.desc, "来自 https://live.bilibili.com/123");
     assert_eq!(r.tags, vec!["游戏"]);
-    assert_eq!((r.tid, r.tid_v2), (Some(17), Some(2001)));
+    assert_eq!(r.tid, Some(17));
     assert_eq!(r.dtime, Some(1_900_000_000));
     let studio = a.studio(vec![]);
     assert_eq!(studio.title, "名场面（主播%d）");

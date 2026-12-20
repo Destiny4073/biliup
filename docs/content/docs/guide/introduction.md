@@ -128,7 +128,7 @@ docker exec -it biliup /bin/bash
 
 ## yaml配置文件示例
 可选项见[完整配置文件](https://github.com/biliup/biliup/tree/master/public/config.yaml),
-tid投稿分区见[Wiki](https://github.com/biliup/biliup/wiki)；可选 `tid_v2` 指定新版分区 ID（与旧版 `tid` 可同时设置）
+tid投稿分区见[Wiki](https://github.com/biliup/biliup/wiki)
 ```yaml
 streamers:
     xxx直播录像:
@@ -150,7 +150,7 @@ stream_gears.upload(
     video_path=file_list,
     cookie_file="bili.cookie",
     title="视频标题",
-    tid=171,  # 视频分区；可选传入 tid_v2=2102 指定新版分区 ID
+    tid=171,  # 视频分区
     tag="星际争霸2,电子竞技",
     copyright=2,
     source="添加转载地址说明",

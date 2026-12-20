@@ -46,7 +46,6 @@ function fromForm(values: Record<string, any>): TemplateInput {
     account_mid: values.account_mid ?? null,
     title: values.title ?? '',
     tid: Array.isArray(values.tid) ? values.tid[1] : (values.tid ?? null),
-    tid_v2: values.tid_v2 ?? null,
     copyright: values.copyright ?? null,
     copyright_source: values.copyright_source ?? '',
     cover_path: values.cover_path ?? '',

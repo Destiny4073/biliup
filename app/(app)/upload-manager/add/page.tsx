@@ -34,7 +34,6 @@ export default function Add() {
         id: values.id,
         copyright_source: values.copyright_source ?? '',
         tid: extractTidFromFormValue(values.tid),
-        tid_v2: values.tid_v2 ?? null,
         cover_path: values.cover_path ?? '',
         title: values.title ?? '',
         description: values.description ?? '',

@@ -63,8 +63,6 @@ pub struct StudioOverride {
     pub tags: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tid: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tid_v2: Option<u32>,
     /// 定时发布的 Unix 秒；`0` = 立即发布（不用模板里的定时）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dtime: Option<u32>,
@@ -384,7 +382,6 @@ pub struct Rendered {
     pub desc: String,
     pub tags: Vec<String>,
     pub tid: Option<u16>,
-    pub tid_v2: Option<u32>,
     pub copyright: u8,
     pub source: String,
     /// 定时发布的 Unix 秒。
@@ -422,7 +419,6 @@ impl Archive {
         }
         if self.over.tid.is_some() {
             template.tid = self.over.tid;
-            template.tid_v2 = self.over.tid_v2;
         }
         match self.over.dtime {
             Some(0) => template.dtime = None,
@@ -480,7 +476,6 @@ impl Archive {
             desc: self.desc_with_credits().0,
             tags,
             tid: effective.tid,
-            tid_v2: effective.tid_v2,
             copyright: COPYRIGHT_REPRINT,
             source: resolve_source(self.template.copyright_source.as_deref(), &self.info.url),
             dtime: crate::server::common::upload::scheduled_publish_ts(

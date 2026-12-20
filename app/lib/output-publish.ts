@@ -3,7 +3,7 @@ export interface Publication {
  id:string;state:'uploading'|'submitting'|'succeeded'|'failed'|'unknown';task_id:string|null;bvid:string|null;error:string|null;updated_at:number
 }
 export interface PublishFields {
- title:string;desc:string;tags:string[];tid:number;tid_v2:number|null;copyright:number;source:string;dtime:number|null
+ title:string;desc:string;tags:string[];tid:number;copyright:number;source:string;dtime:number|null
 }
 export interface PublishPreview {
  draft:string|null;expires_at:number;file_name:string;duration_ms:number;template_name:string;problem:string|null;cover_error:string|null;previous:Publication|null;cover:OutputCover|null

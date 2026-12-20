@@ -127,8 +127,7 @@ export interface StudioEntity {
 	user_cookie: string;
 	copyright: number;
 	copyright_source: string;
-	tid: number;
-	tid_v2?: number | null;
+tid: number;
 	cover_path: string;
 	title: string;
 	description: string;

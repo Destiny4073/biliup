@@ -33,7 +33,7 @@ export interface TemplateCardProps {
   account?: string | null
   /** 分区名（tid → 「网络游戏」）；拉不到分区树时为空，只显示 tid */
   tidName?: string
-  /** 分区悬浮提示：完整路径「游戏 / 网络游戏」，外加 tid_v2 */
+  /** 分区悬浮提示：完整路径「游戏 / 网络游戏」 */
   tidHint?: string
   canSubmit: boolean
   canEdit: boolean

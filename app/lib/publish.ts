@@ -13,7 +13,6 @@ export interface StudioOverride {
   desc?: string
   tags?: string[]
   tid?: number
-  tid_v2?: number
   /** 定时发布的 Unix 秒；0 = 立即发布（不用模板里的定时） */
   dtime?: number
   cover?: CoverSource
@@ -85,7 +84,6 @@ export interface RenderedArchive {
   desc: string
   tags: string[]
   tid: number | null
-  tid_v2: number | null
   /** 一律是 2（转载） */
   copyright: number
   source: string
