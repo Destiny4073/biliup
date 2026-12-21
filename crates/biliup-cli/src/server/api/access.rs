@@ -240,6 +240,7 @@ mod tests {
         ("DELETE", "/v1/users/1"),
         ("GET", "/v1/users/1/archives"),
         ("GET", "/bili/archive/pre"),
+        ("GET", "/bili/archive/human/type2/list"),
         ("GET", "/v1/get_qrcode"),
         ("POST", "/v1/login_by_qrcode"),
         ("GET", "/v1/videos"),
@@ -326,6 +327,7 @@ mod tests {
             | ("GET", "/v1/users")
             | ("GET", "/v1/users/1")
             | ("GET", "/bili/archive/pre")
+            | ("GET", "/bili/archive/human/type2/list")
             | ("POST", "/v1/uploads")
             | ("POST", "/v1/vod/probe")
             | ("POST", "/v1/vod/tasks")
@@ -422,6 +424,7 @@ mod tests {
             .route("/v1/users/{id}", any())
             .route("/v1/users/{id}/archives", ok())
             .route("/bili/archive/pre", ok())
+            .route("/bili/archive/human/type2/list", ok())
             .route("/v1/get_qrcode", ok())
             .route("/v1/login_by_qrcode", post(|| async { StatusCode::OK }))
             .route("/v1/videos", ok())

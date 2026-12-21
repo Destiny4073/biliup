@@ -37,6 +37,11 @@ pub struct Studio {
     #[builder(default = 171)]
     pub tid: u16,
 
+    /// 新版投稿页顶层分区 human_type2；None 时不提交该键
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_type2: Option<u32>,
+
     /// 创作声明；None 时不提交该键
     #[cfg_attr(feature = "cli", clap(skip))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -918,6 +923,17 @@ impl BiliBili {
             .await?)
     }
 
+    /// 新版投稿页的顶层分区列表（human_type2）：data.type_list[{id, name}]
+    pub async fn human_type2_list(&self) -> Result<Value> {
+        Ok(self
+            .client
+            .get("https://member.bilibili.com/x/vupre/web/archive/human/type2/list")
+            .send()
+            .await?
+            .json()
+            .await?)
+    }
+
     pub async fn recommend_tag(&self, subtype_id: u16, title: &str, key: &str) -> Result<Value> {
         self.recommend_tag_at(
             "https://member.bilibili.com/x/vupre/web/tag/recommend",
@@ -1689,9 +1705,11 @@ mod studio_creation_statement_tests {
     fn studio_json_omits_creation_statement_and_empty_source_when_unset() {
         let studio: Studio = serde_json::from_value(base_studio_json()).unwrap();
         assert!(studio.creation_statement.is_none());
+        assert!(studio.human_type2.is_none());
         let value = serde_json::to_value(&studio).unwrap();
         assert_eq!(value["tid"], 95);
         assert!(value.get("creation_statement").is_none());
+        assert!(value.get("human_type2").is_none());
         assert!(value.get("source").is_none());
         assert!(value.get("tid_v2").is_none());
     }
@@ -1700,11 +1718,15 @@ mod studio_creation_statement_tests {
     fn studio_json_serializes_creation_statement_with_bilibili_shape() {
         let mut raw = base_studio_json();
         raw["creation_statement"] = json!({"id": 1});
+        raw["human_type2"] = json!(1001);
         raw["source"] = json!("https://b23.tv/abc");
         let studio: Studio = serde_json::from_value(raw).unwrap();
         assert_eq!(studio.creation_statement, Some(CreationStatement { id: 1 }));
+        assert_eq!(studio.human_type2, Some(1001));
         let value = serde_json::to_value(&studio).unwrap();
         assert_eq!(value["creation_statement"]["id"], 1);
+        assert_eq!(value["human_type2"], 1001);
+        assert_eq!(value["tid"], 95);
         assert_eq!(value["source"], "https://b23.tv/abc");
         assert_eq!(value["copyright"], 3);
     }

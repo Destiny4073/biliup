@@ -323,7 +323,7 @@ pub fn required_permission(method: &Method, route: &str, raw_path: &str) -> Opti
         "/v1/users/{id}/archives" if get => AccountManage,
         "/v1/get_qrcode" if get => AccountManage,
         "/v1/login_by_qrcode" if method == Method::POST => AccountManage,
-        "/bili/archive/pre" if get => UploadSubmit,
+        "/bili/archive/pre" | "/bili/archive/human/type2/list" if get => UploadSubmit,
         "/v1/uploads" if method == Method::POST => UploadSubmit,
         // 多平台通用视频 (VOD) 下载路由
         "/v1/vod/platforms"

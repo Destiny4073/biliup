@@ -128,6 +128,8 @@ export interface StudioEntity {
 	copyright: number;
 	copyright_source: string;
 tid: number;
+	/** 新版分区 human_type2（可选，与旧版 tid 可同时设置） */
+	human_type2?: number | null;
 	creation_statement_id?: number | null;
 	cover_path: string;
 	title: string;
@@ -256,6 +258,12 @@ export interface BiliType {
 	children: BiliType[];
 	name: string;
 	desc: string;
+}
+
+/** 新版投稿页顶层分区（human_type2） */
+export interface HumanType2 {
+	id: number;
+	name: string;
 }
 
 export interface User {

@@ -128,7 +128,7 @@ docker exec -it biliup /bin/bash
 
 ## yaml配置文件示例
 可选项见[完整配置文件](https://github.com/biliup/biliup/tree/master/public/config.yaml),
-tid投稿分区见[Wiki](https://github.com/biliup/biliup/wiki)
+tid投稿分区见[Wiki](https://github.com/biliup/biliup/wiki)；可选 `human_type2` 指定新版投稿页顶层分区 ID（与旧版 `tid` 可同时设置）
 ```yaml
 streamers:
     xxx直播录像:

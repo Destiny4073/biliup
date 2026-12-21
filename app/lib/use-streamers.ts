@@ -4,6 +4,7 @@ import useSWR from "swr";
 import {
   BiliType,
   fetcher,
+  HumanType2,
   LiveStreamerEntity,
   User
 } from "./api-streamer";
@@ -58,6 +59,27 @@ export function useBiliUsers(enabled = true) {
     isError: error,
     // 没有账号时直接派生为空列表,不必等 effect 里再 setState 一轮
     biliUsers: !enabled || !data?.length ? NO_USERS : list ?? NO_USERS,
+  };
+}
+
+/** 新版投稿页顶层分区（human_type2）：GET /bili/archive/human/type2/list 的 data.type_list */
+export function useHumanType2List() {
+  const {can} = useMe();
+  const { data, error, isLoading } = useSWR<any>(
+    can("upload.submit") ? "/bili/archive/human/type2/list" : null,
+    fetcher
+  );
+  const types: HumanType2[] = useMemo(() => {
+    const list = data?.data?.type_list;
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((item: any) => typeof item?.id === 'number' && typeof item?.name === 'string')
+      .map((item: any) => ({ id: item.id, name: item.name }));
+  }, [data]);
+  return {
+    isLoading,
+    isError: error,
+    humanType2List: types,
   };
 }
 

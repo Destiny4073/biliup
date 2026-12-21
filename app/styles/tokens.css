@@ -379,6 +379,32 @@ body .semi-popover {
   border-radius: var(--biliup-radius-lg);
 }
 
+/* Cascader 弹出层：内边距移到外层，由可滚动列表按 Select 同款圆角裁剪悬停项与滚动条 */
+body .semi-cascader-popover {
+  border-radius: var(--biliup-radius-lg);
+  overflow: hidden;
+}
+
+body .semi-cascader-option-lists {
+  box-sizing: border-box;
+  padding: 4px 0;
+  border-radius: var(--biliup-radius-lg);
+  overflow: hidden;
+}
+
+body .semi-cascader-option-lists .semi-cascader-option-list {
+  padding: 0;
+  border-radius: var(--biliup-radius-lg) 0 0 var(--biliup-radius-lg);
+}
+
+body .semi-cascader-option-lists .semi-cascader-option-list:last-child {
+  border-radius: 0 var(--biliup-radius-lg) var(--biliup-radius-lg) 0;
+}
+
+body .semi-cascader-option-lists .semi-cascader-option-list:first-child:last-child {
+  border-radius: var(--biliup-radius-lg);
+}
+
 body .semi-table-wrapper {
   font-variant-numeric: tabular-nums;
 }

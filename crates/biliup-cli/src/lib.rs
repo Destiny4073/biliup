@@ -348,6 +348,7 @@ fn to_upload_streamer_insert(
                 })
             })
             .transpose()?,
+        human_type2: streamer.human_type2,
         creation_statement_id: streamer.creation_statement_id,
         copyright: streamer.copyright,
         copyright_source: streamer.copyright_source.clone(),
@@ -391,6 +392,7 @@ fn to_upload_streamer_insert(
 fn has_upload_config(streamer: &StreamerConfig) -> bool {
     streamer.title.is_some()
         || streamer.tid.is_some()
+        || streamer.human_type2.is_some()
         || streamer.creation_statement_id.is_some()
         || streamer.copyright.is_some()
         || streamer.copyright_source.is_some()
@@ -512,6 +514,7 @@ mod template_creation_config_tests {
     fn upload_insert_propagates_creation_statement() {
         let streamer = StreamerConfig {
             tid: Some(95),
+            human_type2: Some(1001),
             creation_statement_id: Some(1),
             tags: Some(vec!["tag".into()]),
             ..Default::default()
@@ -521,6 +524,7 @@ mod template_creation_config_tests {
             .unwrap()
             .expect("should create insert");
         assert_eq!(insert.tid, Some(95));
+        assert_eq!(insert.human_type2, Some(1001));
         assert_eq!(insert.creation_statement_id, Some(1));
     }
 
@@ -535,5 +539,18 @@ mod template_creation_config_tests {
             .unwrap()
             .expect("should create insert");
         assert_eq!(insert.creation_statement_id, Some(-1));
+    }
+
+    #[test]
+    fn human_type2_alone_counts_as_upload_config() {
+        let streamer = StreamerConfig {
+            human_type2: Some(1001),
+            ..Default::default()
+        };
+        assert!(has_upload_config(&streamer));
+        let insert = to_upload_streamer_insert("demo", &streamer, None)
+            .unwrap()
+            .expect("should create insert");
+        assert_eq!(insert.human_type2, Some(1001));
     }
 }

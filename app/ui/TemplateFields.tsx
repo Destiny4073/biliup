@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react'
+import React, { useMemo, useState, useRef } from 'react'
 import { FormFCChild } from '@douyinfe/semi-ui/lib/es/form'
 import {
   IconChevronDown,
@@ -22,7 +22,7 @@ import {
   useFormState,
 } from '@douyinfe/semi-ui'
 import { BiliType, StudioEntity } from '../lib/api-streamer'
-import { useBiliUsers, useTypeTree } from '../lib/use-streamers'
+import { useBiliUsers, useHumanType2List, useTypeTree } from '../lib/use-streamers'
 import CreationStatementField from './CreationStatementField'
 import { errorMessage } from '../lib/use-fleet'
 
@@ -144,6 +144,15 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
   } = Form
   const { Text } = Typography
   const { typeTree, isError, isLoading } = useTypeTree()
+  const { humanType2List } = useHumanType2List()
+  const humanType2Options = useMemo(() => {
+    const options = humanType2List.map((type) => ({ value: type.id, label: type.name }))
+    const current = values?.human_type2
+    if (current != null && !options.some((option) => option.value === current)) {
+      options.unshift({ value: current, label: `分区 ${current}` })
+    }
+    return options
+  }, [humanType2List, values?.human_type2])
   const treeData = typeTree?.map((type: BiliType) => {
     return {
       ...type,
@@ -358,6 +367,15 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
             rules={[{ required: true }]}
           />
         )}
+        <Form.Select
+          field="human_type2"
+          label="新版分区"
+          style={{ width: '100%', maxWidth: 272 }}
+          placeholder="可不选"
+          showClear
+          optionList={humanType2Options}
+          emptyContent="暂无新版分区数据"
+        />
         <TagInput
           max={12}
           maxLength={20}

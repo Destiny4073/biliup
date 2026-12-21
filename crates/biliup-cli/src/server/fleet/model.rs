@@ -136,6 +136,9 @@ pub struct TemplateSpec {
     pub title: Option<String>,
     #[serde(default)]
     pub tid: Option<u16>,
+    /// 新版分区 human_type2（可选，与 tid 可同时设置）
+    #[serde(default)]
+    pub human_type2: Option<u32>,
     #[serde(default)]
     pub creation_statement_id: Option<i32>,
     #[serde(default)]

@@ -1271,6 +1271,7 @@ pub(crate) fn studio_from_template(
         .source(source)
         .tag(upload_config.tags.join(","))
         .maybe_tid(upload_config.tid)
+        .maybe_human_type2(upload_config.human_type2)
         .maybe_creation_statement(creation_statement)
         .title(title)
         .videos(videos)
@@ -1295,6 +1296,7 @@ pub(crate) fn sanitize_extra_fields(studio: &mut Studio) {
     let Some(mut extra) = studio.extra_fields.take() else {
         return;
     };
+    extra.remove("tid_v2");
     let present = serde_json::to_value(&*studio)
         .ok()
         .and_then(|value| value.as_object().cloned())
@@ -1395,6 +1397,7 @@ mod tests {
             template_name: "test template".into(),
             title: Some("title".into()),
             tid: Some(1),
+            human_type2: None,
             creation_statement_id: None,
             copyright: Some(1),
             copyright_source: None,
@@ -3010,6 +3013,18 @@ mod template_creation_statement_tests {
         assert_eq!(body["no_reprint"], 1);
         assert!(body.get("source").is_none());
         assert!(body.get("creation_statement").is_none());
+        assert!(body.get("human_type2").is_none());
+        assert!(body.get("tid_v2").is_none());
+    }
+
+    #[test]
+    fn old_and_new_partition_ids_are_both_submitted() {
+        let body = template_body(|t| {
+            t.tid = Some(21);
+            t.human_type2 = Some(1001);
+        });
+        assert_eq!(body["tid"], 21);
+        assert_eq!(body["human_type2"], 1001);
         assert!(body.get("tid_v2").is_none());
     }
 
@@ -3076,13 +3091,14 @@ mod template_creation_statement_tests {
         upload_config.copyright = Some(3);
         upload_config.creation_statement_id = Some(1);
         upload_config.extra_fields = Some(
-            r#"{"creation_statement":{"id":2},"source":"x","custom":{"k":1}}"#.into(),
+            r#"{"creation_statement":{"id":2},"source":"x","tid_v2":2102,"custom":{"k":1}}"#.into(),
         );
         let studio = studio_from_template(&upload_config, Vec::new(), &recorder());
         let body = serde_json::to_value(&studio).unwrap();
         assert_eq!(body["creation_statement"]["id"], 1);
         assert_eq!(body["custom"]["k"], 1);
         assert!(body.get("source").is_none());
+        assert!(body.get("tid_v2").is_none());
         let text = serde_json::to_string(&studio).unwrap();
         assert_eq!(text.matches("\"creation_statement\"").count(), 1);
     }

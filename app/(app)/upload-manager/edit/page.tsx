@@ -145,6 +145,7 @@ const Edit = () => {
         user_cookie: values.user_cookie,
         id: values.id,
         tid: extractTidFromFormValue(values.tid),
+        human_type2: values.human_type2 ?? null,
         ...template,
         cover_path: values.cover_path ?? '',
         title: values.title ?? '',

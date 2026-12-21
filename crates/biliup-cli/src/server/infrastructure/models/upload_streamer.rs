@@ -15,6 +15,8 @@ pub struct UploadStreamer {
     pub title: Option<String>,
     /// 分区ID
     pub tid: Option<u16>,
+    /// 新版分区 human_type2
+    pub human_type2: Option<u32>,
     /// 创作声明：-1 内容无需标注 / 1 含AI生成内容 / 2 含虚构演绎内容 / 3 内容含营销信息 / 4 个人观点，仅供参考；转载时为空
     pub creation_statement_id: Option<i32>,
     /// 版权类型（1-自制，2-转载，3-其他创作声明）
@@ -67,6 +69,7 @@ pub struct InsertUploadStreamer {
     pub template_name: String,
     pub title: Option<String>,
     pub tid: Option<u16>,
+    pub human_type2: Option<u32>,
     pub creation_statement_id: Option<i32>,
     pub copyright: Option<u8>,
     pub copyright_source: Option<String>,

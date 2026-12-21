@@ -41,6 +41,32 @@ pub async fn archive_pre_endpoint(
     ))))
 }
 
+/// 新版投稿页的顶层分区列表（human_type2）
+pub async fn archive_human_type2_list_endpoint(
+    State(pool): State<ConnectionPool>,
+) -> Result<Json<serde_json::Value>, Response> {
+    let configurations = Configuration::select()
+        .where_("key = 'bilibili-cookies'")
+        .fetch_all(&pool)
+        .await
+        .change_context(AppError::Unknown)
+        .map_err(report_to_response)?;
+    for cookies in configurations {
+        if let Ok(bili) = login_by_cookies(cookies.value, None).await {
+            return Ok(Json(
+                bili.human_type2_list()
+                    .await
+                    .change_context(AppError::Unknown)
+                    .map_err(report_to_response)?,
+            ));
+        }
+    }
+
+    Err(report_to_response(Report::from(AppError::Custom(
+        "无可用 cookie 文件".to_string(),
+    ))))
+}
+
 async fn get_registered_cookie(pool: &ConnectionPool, id: i64) -> Result<Configuration, Response> {
     Configuration::select()
         .where_("id = ? AND key = 'bilibili-cookies'")

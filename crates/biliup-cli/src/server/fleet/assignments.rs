@@ -64,6 +64,7 @@ struct TemplateRow {
     template_name: String,
     title: Option<String>,
     tid: Option<u16>,
+    human_type2: Option<u32>,
     creation_statement_id: Option<i32>,
     copyright: Option<u8>,
     copyright_source: Option<String>,
@@ -96,6 +97,7 @@ impl From<TemplateRow> for Template {
                 template_name: row.template_name,
                 title: row.title,
                 tid: row.tid,
+                human_type2: row.human_type2,
                 creation_statement_id: row.creation_statement_id,
                 copyright: row.copyright,
                 copyright_source: row.copyright_source,
@@ -123,7 +125,7 @@ impl From<TemplateRow> for Template {
     }
 }
 
-const TEMPLATE_COLUMNS: &str = "template_name, title, tid, creation_statement_id, copyright, copyright_source, cover_path, \
+const TEMPLATE_COLUMNS: &str = "template_name, title, tid, human_type2, creation_statement_id, copyright, copyright_source, cover_path, \
      description, dynamic, dtime, dolby, hires, charging_pay, no_reprint, is_only_self, uploader, \
      account_mid, tags, credits, up_selection_reply, up_close_reply, up_close_danmu, extra_fields";
 
@@ -135,6 +137,7 @@ fn bind_template<'q>(
         .bind(&spec.template_name)
         .bind(&spec.title)
         .bind(spec.tid)
+        .bind(spec.human_type2)
         .bind(spec.creation_statement_id)
         .bind(spec.copyright)
         .bind(&spec.copyright_source)
@@ -181,7 +184,7 @@ pub async fn insert_template<'e>(
 ) -> AppResult<Template> {
     let sql = format!(
         "INSERT INTO fleet_templates ({TEMPLATE_COLUMNS}, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"
     );
     let row = bind_template(sqlx::query_as(&sql), spec)
         .bind(now)

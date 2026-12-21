@@ -47,6 +47,7 @@ function fromForm(values: Record<string, any>): TemplateInput {
     account_mid: values.account_mid ?? null,
     title: values.title ?? '',
     tid: Array.isArray(values.tid) ? values.tid[1] : (values.tid ?? null),
+    human_type2: values.human_type2 ?? null,
     ...templateFormPayload(values),
     cover_path: values.cover_path ?? '',
     description: values.description ?? '',
