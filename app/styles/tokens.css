@@ -367,6 +367,7 @@ body .semi-sidesheet-inner {
   box-shadow: var(--biliup-shadow-lg);
 }
 
+body .semi-popover-wrapper,
 body .semi-popover-content,
 body .semi-dropdown-menu,
 body .semi-select-option-list {
@@ -375,7 +376,7 @@ body .semi-select-option-list {
 
 body .semi-popover {
   border: 1px solid var(--biliup-border-subtle);
-  box-shadow: var(--biliup-shadow-md);
+  border-radius: var(--biliup-radius-lg);
 }
 
 body .semi-table-wrapper {

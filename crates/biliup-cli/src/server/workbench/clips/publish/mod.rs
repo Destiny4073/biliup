@@ -540,9 +540,13 @@ impl Archive {
 /// 同名的键一并去掉，免得序列化出两个 `copyright`。
 pub fn enforce_reprint(studio: &mut Studio, template: &UploadStreamer, live_url: &str) {
     studio.copyright = COPYRIGHT_REPRINT;
+    studio.no_reprint = 0;
+    studio.creation_statement = None;
     studio.source = resolve_source(template.copyright_source.as_deref(), live_url);
     if let Some(extra) = studio.extra_fields.as_mut() {
         extra.remove("copyright");
+        extra.remove("no_reprint");
+        extra.remove("creation_statement");
         extra.remove("source");
     }
 }

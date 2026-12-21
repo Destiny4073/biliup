@@ -128,6 +128,7 @@ export interface StudioEntity {
 	copyright: number;
 	copyright_source: string;
 tid: number;
+	creation_statement_id?: number | null;
 	cover_path: string;
 	title: string;
 	description: string;

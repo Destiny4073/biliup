@@ -5,6 +5,7 @@ import type { FormApi, FormFCChild } from '@douyinfe/semi-ui/lib/es/form'
 import TemplateFields from '@/app/ui/TemplateFields'
 import type { BiliType } from '@/app/lib/api-streamer'
 import { useTypeTree } from '@/app/lib/use-streamers'
+import { templateFormDefaults, templateFormPayload, templateToFormValues } from '@/app/lib/upload-template'
 import { IconPlusCircle } from '@douyinfe/semi-icons'
 import { FormPage, usePageLabelPosition } from '@/app/ui/shell'
 import {
@@ -23,17 +24,17 @@ type TypeTree = { value: number; children: BiliType[] }[]
 
 /** 模板 → 表单初始值，与「投稿管理 / 编辑模板」同一套换算 */
 function toForm(template: FleetTemplate | null, typeTree: TypeTree | undefined) {
-  if (!template) return {}
+  if (!template) return templateFormDefaults()
   const parent = typeTree?.find((t) => t.children.some((c) => c.id === template.tid))?.value
   return {
     ...template,
+    ...templateToFormValues(template),
     tid: typeTree && template.tid !== null ? [parent, template.tid] : (template.tid ?? undefined),
     sound: (template.dolby === 1 ? ['dolby'] : []).concat(template.hires === 1 ? ['hires'] : []),
     interaction: (template.up_close_danmu === 1 ? ['up_close_danmu'] : [])
       .concat(template.up_close_reply === 1 ? ['up_close_reply'] : [])
       .concat(template.up_selection_reply === 1 ? ['up_selection_reply'] : []),
     charging_pay: template.charging_pay === 1,
-    no_reprint: template.no_reprint === 1,
     is_only_self: template.is_only_self === 1,
     isDtime: Boolean(template.dtime),
   }
@@ -46,8 +47,7 @@ function fromForm(values: Record<string, any>): TemplateInput {
     account_mid: values.account_mid ?? null,
     title: values.title ?? '',
     tid: Array.isArray(values.tid) ? values.tid[1] : (values.tid ?? null),
-    copyright: values.copyright ?? null,
-    copyright_source: values.copyright_source ?? '',
+    ...templateFormPayload(values),
     cover_path: values.cover_path ?? '',
     description: values.description ?? '',
     dynamic: values.dynamic ?? '',
@@ -58,7 +58,6 @@ function fromForm(values: Record<string, any>): TemplateInput {
     up_close_reply: flag(values.interaction, 'up_close_reply'),
     up_close_danmu: flag(values.interaction, 'up_close_danmu'),
     charging_pay: values.charging_pay ? 1 : 0,
-    no_reprint: values.no_reprint ? 1 : 0,
     is_only_self: values.is_only_self ? 1 : 0,
     dtime: values.isDtime ? (values.dtime ?? null) : null,
     credits: values.credits ?? null,

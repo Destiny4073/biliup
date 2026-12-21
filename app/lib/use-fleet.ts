@@ -226,6 +226,7 @@ export interface FleetTemplate {
   template_name: string
   title: string | null
   tid: number | null
+  creation_statement_id: number | null
   copyright: number | null
   copyright_source: string | null
   cover_path: string | null

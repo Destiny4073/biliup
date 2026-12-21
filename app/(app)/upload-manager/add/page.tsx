@@ -11,6 +11,7 @@ import { FormPage, usePageLabelPosition } from '@/app/ui/shell'
 import { SubmissionLock } from '@/app/lib/submission-lock'
 import { useTypeTree } from '@/app/lib/use-streamers'
 import { errorMessage } from '@/app/lib/use-fleet'
+import { templateFormDefaults, templateFormPayload } from '@/app/lib/upload-template'
 
 export default function Add() {
   const { Paragraph } = Typography
@@ -27,13 +28,13 @@ export default function Add() {
     try {
       const values = await api.current?.validate()
       if (!values) return
+      const template = templateFormPayload(values)
       const studioEntity: StudioEntity = {
         template_name: values.template_name,
         user_cookie: values.user_cookie,
-        copyright: values.copyright,
         id: values.id,
-        copyright_source: values.copyright_source ?? '',
         tid: extractTidFromFormValue(values.tid),
+        ...template,
         cover_path: values.cover_path ?? '',
         title: values.title ?? '',
         description: values.description ?? '',
@@ -45,7 +46,6 @@ export default function Add() {
         up_close_reply: values.interaction?.includes('up_close_reply') ? 1 : 0,
         up_close_danmu: values.interaction?.includes('up_close_danmu') ? 1 : 0,
         charging_pay: values.charging_pay ? 1 : 0,
-        no_reprint: values.no_reprint ? 1 : 0,
         is_only_self: values.is_only_self ? 1 : 0,
         mission_id: values.mission_id,
         dtime: values.isDtime ? values?.dtime : null,
@@ -95,6 +95,7 @@ export default function Add() {
             />
           ) : null}
           <Form
+            initValues={templateFormDefaults()}
             autoScrollToError
             render={(props: FormFCChild<any>) => <TemplateFields {...props} plainTid={plainTid} />}
             getFormApi={(formApi) => (api.current = formApi)}

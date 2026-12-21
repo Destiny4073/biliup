@@ -23,6 +23,7 @@ import {
 } from '@douyinfe/semi-ui'
 import { BiliType, StudioEntity } from '../lib/api-streamer'
 import { useBiliUsers, useTypeTree } from '../lib/use-streamers'
+import CreationStatementField from './CreationStatementField'
 import { errorMessage } from '../lib/use-fleet'
 
 /** 切换手动投稿模板时清空上次勾选的文件列表，避免跨模板误投重复录像 */
@@ -137,8 +138,6 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
     InputNumber,
     Checkbox,
     CheckboxGroup,
-    RadioGroup,
-    Radio,
     Cascader,
     TagInput,
     TextArea,
@@ -196,7 +195,6 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
         <Form.Select.Option value="biliup-rs">biliup-rs</Form.Select.Option>
         <Form.Select.Option value="Noop">Noop</Form.Select.Option>
       </Form.Select>
-      <Switch field="no_reprint" label="自制声明" />
       <Switch field="is_only_self" label="仅自己可见" />
       <Form.Switch field="charging_pay" label="开启充电面板" />
       <ArrayField field="credits">
@@ -329,27 +327,17 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
             </div>
           }
         />
-        <RadioGroup
-          field="copyright"
-          label="类型"
-          direction="vertical"
-          initValue={formApi.getValue('copyright') ?? 2}
-          extraText={<div style={{ fontSize: 14 }}>如不填写转载来源默认为直播间地址</div>}
-        >
-          <Radio value={2} style={{ alignItems: 'center', width: '100%' }} addonStyle={{ display: 'flex', alignItems: 'center', flex: 1, minWidth: 0 }}>
-            <span style={{ flexShrink: 0 }}>转载</span>
-            <Input
-              field="copyright_source"
-              onClick={() => formApi.setValue('copyright', 2)}
-              placeholder="转载视频请注明来源（例：转自http://www.xx.com/yy）注明来源会更快地通过审核哦"
-              noLabel
-              fieldStyle={{ padding: 0, marginLeft: 12, flex: 1, minWidth: 0, maxWidth: 560 }}
-            />
-          </Radio>
-          <div onClick={() => formApi.setValue('copyright_source', '')}>
-            <Radio value={1}>自制</Radio>
-          </div>
-        </RadioGroup>
+        <Form.Slot label="创作声明">
+          <CreationStatementField />
+        </Form.Slot>
+        {values?.copyright === 2 ? (
+          <Input
+            field="copyright_source"
+            label="转载来源"
+            style={{ width: '100%', maxWidth: 560 }}
+            placeholder="转载视频请注明来源；留空时将提交直播间地址"
+          />
+        ) : null}
         {plainTid ? (
           <InputNumber
             field="tid"

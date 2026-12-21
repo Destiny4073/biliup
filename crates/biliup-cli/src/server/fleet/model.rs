@@ -137,6 +137,8 @@ pub struct TemplateSpec {
     #[serde(default)]
     pub tid: Option<u16>,
     #[serde(default)]
+    pub creation_statement_id: Option<i32>,
+    #[serde(default)]
     pub copyright: Option<u8>,
     #[serde(default)]
     pub copyright_source: Option<String>,

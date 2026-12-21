@@ -487,6 +487,10 @@ pub struct StreamerConfig {
     #[serde(default)]
     pub tid: Option<u32>,
 
+    /// 创作声明：-1 内容无需标注 / 1 含AI生成内容 / 2 含虚构演绎内容 / 3 内容含营销信息 / 4 个人观点，仅供参考；转载时为空
+    #[serde(default)]
+    pub creation_statement_id: Option<i32>,
+
     /// 版权类型
     #[serde(default)]
     pub copyright: Option<u8>,
@@ -1257,5 +1261,17 @@ streamers:
         )
         .unwrap();
         assert!(Config::load(&bad_mosaic).is_err());
+    }
+#[test]
+    fn streamer_config_round_trips_creation_statement_id() {
+        let raw = r#"{"url":["https://example.com"],"tid":95,"creation_statement_id":1,"tags":["a"]}"#;
+        let cfg: StreamerConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(cfg.tid, Some(95));
+        assert_eq!(cfg.creation_statement_id, Some(1));
+        let back = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(back["creation_statement_id"], 1);
+        let legacy: StreamerConfig =
+            serde_json::from_str(r#"{"url":["https://example.com"],"tid":171}"#).unwrap();
+        assert!(legacy.creation_statement_id.is_none());
     }
 }

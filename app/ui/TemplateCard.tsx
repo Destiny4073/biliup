@@ -3,6 +3,7 @@ import React from 'react'
 import { Button, Popconfirm, Tag, Tooltip, Typography } from '@douyinfe/semi-ui'
 import { IconDeleteStroked, IconEdit2Stroked, IconSendStroked } from '@douyinfe/semi-icons'
 import type { StudioEntity } from '@/app/lib/api-streamer'
+import { statementLabel } from '@/app/lib/upload-template'
 import styles from './template-card.module.scss'
 
 const { Text } = Typography
@@ -17,11 +18,12 @@ export function formatDelay(dtime?: number | null): string | null {
   return hours > 0 ? `${hours} 小时` : `${minutes} 分钟`
 }
 
-/** 类型：1 自制、2 转载（与投稿表单的 Radio 一致） */
-function copyrightLabel(copyright: number): string {
-  if (copyright === 1) return '自制'
-  if (copyright === 2) return '转载'
-  return '—'
+/** 创作声明 / 授权声明的简短展示 */
+function statementCardLabel(template: StudioEntity): string {
+  const statement = statementLabel(template)
+  if (template.copyright === 1) return `自制 · ${statement}`
+  if (template.copyright === 2) return '转载'
+  return statement
 }
 
 export interface TemplateCardProps {
@@ -50,7 +52,7 @@ export interface TemplateCardProps {
 }
 
 /**
- * 投稿模板卡片：名称 + 标题模板 + 账号 / 类型 / 分区 / 定时 + 标签，底部是投稿、编辑、删除。
+ * 投稿模板卡片：名称 + 标题模板 + 账号 / 创作声明 / 分区 / 定时 + 标签，底部是投稿、编辑、删除。
  * 与「节点管理」的模板卡片、直播间卡片共用同一套卡片语言（圆角、描边、hover 抬升、底栏操作）。
  * 名称最多两行，不再被右侧按钮挤成两个字。
  */
@@ -112,9 +114,9 @@ export default function TemplateCard({
           <span className={styles.label}>账号</span>
           <span className={styles.metaValue}>{accountText}</span>
         </span>
-        <span className={styles.metaItem} title="稿件类型">
-          <span className={styles.label}>类型</span>
-          <span className={styles.metaValue}>{copyrightLabel(template.copyright)}</span>
+        <span className={styles.metaItem} title="创作声明">
+          <span className={styles.label}>创作声明</span>
+          <span className={styles.metaValue}>{statementCardLabel(template)}</span>
         </span>
         <span className={styles.metaItem} title={tidHint ?? '投稿分区 tid'}>
           <span className={styles.label}>分区</span>

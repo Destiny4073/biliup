@@ -348,6 +348,7 @@ fn to_upload_streamer_insert(
                 })
             })
             .transpose()?,
+        creation_statement_id: streamer.creation_statement_id,
         copyright: streamer.copyright,
         copyright_source: streamer.copyright_source.clone(),
         cover_path: streamer
@@ -390,6 +391,7 @@ fn to_upload_streamer_insert(
 fn has_upload_config(streamer: &StreamerConfig) -> bool {
     streamer.title.is_some()
         || streamer.tid.is_some()
+        || streamer.creation_statement_id.is_some()
         || streamer.copyright.is_some()
         || streamer.copyright_source.is_some()
         || streamer.cover_path.is_some()
@@ -498,5 +500,40 @@ mod server_exposure_tests {
             )
             .is_ok()
         );
+    }
+}
+
+#[cfg(test)]
+mod template_creation_config_tests {
+    use super::{has_upload_config, to_upload_streamer_insert};
+    use crate::server::config::StreamerConfig;
+
+    #[test]
+    fn upload_insert_propagates_creation_statement() {
+        let streamer = StreamerConfig {
+            tid: Some(95),
+            creation_statement_id: Some(1),
+            tags: Some(vec!["tag".into()]),
+            ..Default::default()
+        };
+        assert!(has_upload_config(&streamer));
+        let insert = to_upload_streamer_insert("demo", &streamer, None)
+            .unwrap()
+            .expect("should create insert");
+        assert_eq!(insert.tid, Some(95));
+        assert_eq!(insert.creation_statement_id, Some(1));
+    }
+
+    #[test]
+    fn creation_statement_alone_counts_as_upload_config() {
+        let streamer = StreamerConfig {
+            creation_statement_id: Some(-1),
+            ..Default::default()
+        };
+        assert!(has_upload_config(&streamer));
+        let insert = to_upload_streamer_insert("demo", &streamer, None)
+            .unwrap()
+            .expect("should create insert");
+        assert_eq!(insert.creation_statement_id, Some(-1));
     }
 }

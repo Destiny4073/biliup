@@ -21,21 +21,26 @@ use tracing::info;
 #[derive(Serialize, Deserialize, Debug, Builder)]
 #[cfg_attr(feature = "cli", derive(clap::Args))]
 pub struct Studio {
-    /// 是否转载, 1-自制 2-转载
+    /// 投稿类型：1-自制、2-转载、3-其他创作声明（具体声明由 creation_statement 表达）
     #[cfg_attr(feature = "cli", clap(long, default_value = "1"))]
     #[builder(default = 1)]
     #[serde(default = "default_copyright")]
     pub copyright: u8,
 
-    /// 转载来源
+    /// 转载来源（仅转载稿件提交；为空时不出现在请求体里）
     #[cfg_attr(feature = "cli", clap(long, default_value_t))]
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
 
     /// 投稿分区
     #[cfg_attr(feature = "cli", clap(long, default_value = "171"))]
     #[builder(default = 171)]
     pub tid: u16,
+
+    /// 创作声明；None 时不提交该键
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation_statement: Option<CreationStatement>,
 
     /// 视频封面
     #[cfg_attr(feature = "cli", clap(long, default_value_t))]
@@ -147,6 +152,12 @@ pub struct Studio {
     #[cfg_attr(feature = "cli", clap(long, value_parser = parse_extra_fields))]
     #[serde(flatten)]
     pub extra_fields: Option<HashMap<String, Value>>,
+}
+
+/// 新版投稿页的「创作声明」：id 为 -1 / 1..4。
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct CreationStatement {
+    pub id: i32,
 }
 
 #[cfg(feature = "cli")]
@@ -1653,5 +1664,48 @@ mod vid_and_cookie_tests {
         assert_eq!(added["rpid"], 999);
         assert_eq!(proxy_hits.load(Ordering::SeqCst), 4);
         server.abort();
+    }
+}
+
+#[cfg(test)]
+mod studio_creation_statement_tests {
+    use super::{CreationStatement, Studio};
+    use serde_json::{Value, json};
+
+    fn base_studio_json() -> Value {
+        json!({
+            "copyright": 3,
+            "source": "",
+            "tid": 95,
+            "cover": "",
+            "title": "payload",
+            "up_selection_reply": false,
+            "up_close_reply": false,
+            "up_close_danmu": false
+        })
+    }
+
+    #[test]
+    fn studio_json_omits_creation_statement_and_empty_source_when_unset() {
+        let studio: Studio = serde_json::from_value(base_studio_json()).unwrap();
+        assert!(studio.creation_statement.is_none());
+        let value = serde_json::to_value(&studio).unwrap();
+        assert_eq!(value["tid"], 95);
+        assert!(value.get("creation_statement").is_none());
+        assert!(value.get("source").is_none());
+        assert!(value.get("tid_v2").is_none());
+    }
+
+    #[test]
+    fn studio_json_serializes_creation_statement_with_bilibili_shape() {
+        let mut raw = base_studio_json();
+        raw["creation_statement"] = json!({"id": 1});
+        raw["source"] = json!("https://b23.tv/abc");
+        let studio: Studio = serde_json::from_value(raw).unwrap();
+        assert_eq!(studio.creation_statement, Some(CreationStatement { id: 1 }));
+        let value = serde_json::to_value(&studio).unwrap();
+        assert_eq!(value["creation_statement"]["id"], 1);
+        assert_eq!(value["source"], "https://b23.tv/abc");
+        assert_eq!(value["copyright"], 3);
     }
 }

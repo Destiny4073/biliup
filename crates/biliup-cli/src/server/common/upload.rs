@@ -15,7 +15,7 @@ use crate::server::infrastructure::models::hook_step::{
 use crate::server::infrastructure::models::upload_streamer::UploadStreamer;
 use crate::server::workbench::retention::Retention;
 use async_channel::Receiver;
-use biliup::bilibili::{BiliBili, Credit, ResponseData, Studio, Video};
+use biliup::bilibili::{BiliBili, CreationStatement, Credit, ResponseData, Studio, Video};
 use biliup::client::StatelessClient;
 use biliup::credential::login_by_cookies;
 use biliup::error::Kind;
@@ -28,6 +28,7 @@ use futures::Stream;
 use futures::StreamExt;
 use futures::stream::Inspect;
 use ormlite::Insert;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -1219,34 +1220,89 @@ pub(crate) fn studio_from_template(
     // B 站稿件标题上限 80 字。标题模板带上视频原标题后很容易超限，超了投稿会直接报错，
     // 这里按字符数截断（与上传文件名用的 `Video::truncate_title` 同一套规则）。
     let title = Video::truncate_title(&recorder.format_title(), 80);
-    Studio::builder()
+
+    // 新版投稿页的创作声明 / 授权声明：
+    // - 转载（copyright = 2）：copyright 2、no_reprint 0、不发 creation_statement，带 source；
+    // - 自制授权（copyright = 1）：copyright 1、no_reprint 1，按创作声明带 creation_statement，不带 source；
+    // - 其余（内容无需标注 / 含 AI 等）：copyright 3、no_reprint 0，按创作声明带 creation_statement，不带 source。
+    // 新字段为空时保持 None，序列化时省略该键，沿用 B 站默认值。
+    let is_reprint = upload_config.copyright == Some(2);
+    let is_self_made = upload_config.copyright == Some(1)
+        || (upload_config.copyright.is_none() && upload_config.creation_statement_id.is_none());
+    let creation_statement = if is_reprint {
+        None
+    } else {
+        upload_config
+            .creation_statement_id
+            .map(|id| CreationStatement { id })
+    };
+    let (copyright, no_reprint, source) = if is_reprint {
+        (
+            2u8,
+            0u8,
+            resolve_source(
+                upload_config.copyright_source.as_deref(),
+                &recorder.streamer_info.url,
+            ),
+        )
+    } else if is_self_made {
+        (1u8, 1u8, String::new())
+    } else {
+        (3u8, 0u8, String::new())
+    };
+
+    let mut extra_fields: HashMap<String, serde_json::Value> =
+        serde_json::from_str(upload_config.extra_fields.as_deref().unwrap_or_default())
+            .unwrap_or_default();
+    if is_reprint {
+        // 转载稿件不发创作声明
+        extra_fields.remove("creation_statement");
+    } else {
+        // 只有转载稿件才发 source
+        extra_fields.remove("source");
+    }
+
+    let mut studio = Studio::builder()
         .desc(desc)
         .maybe_dtime(scheduled_publish_ts(upload_config.dtime, now_unix()))
-        .maybe_copyright(upload_config.copyright)
+        .copyright(copyright)
         .cover(upload_config.cover_path.clone().unwrap_or_default())
         .dynamic(upload_config.dynamic.clone().unwrap_or_default())
-        .source(resolve_source(
-            upload_config.copyright_source.as_deref(),
-            &recorder.streamer_info.url,
-        ))
+        .source(source)
         .tag(upload_config.tags.join(","))
         .maybe_tid(upload_config.tid)
+        .maybe_creation_statement(creation_statement)
         .title(title)
         .videos(videos)
         .dolby(upload_config.dolby.unwrap_or_default())
         .lossless_music(upload_config.hires.unwrap_or(0))
-        .no_reprint(upload_config.no_reprint.unwrap_or_default())
+        .no_reprint(no_reprint)
         .charging_pay(upload_config.charging_pay.unwrap_or_default())
         .up_close_reply(upload_config.up_close_reply.unwrap_or_default())
         .up_selection_reply(upload_config.up_selection_reply.unwrap_or_default())
         .up_close_danmu(upload_config.up_close_danmu.unwrap_or_default())
         .maybe_is_only_self(upload_config.is_only_self)
         .maybe_desc_v2(desc_v2)
-        .extra_fields(
-            serde_json::from_str(&upload_config.extra_fields.clone().unwrap_or_default())
-                .unwrap_or_default(), // 处理额外字段
-        )
-        .build()
+        .extra_fields(extra_fields)
+        .build();
+    sanitize_extra_fields(&mut studio);
+    studio
+}
+
+/// 一等字段有值时，丢弃「额外字段」里的同名键，保证请求体里不会出现重复键且以一等字段为准；
+/// 一等字段为空（序列化时省略）时，额外字段里的写法照旧生效。
+pub(crate) fn sanitize_extra_fields(studio: &mut Studio) {
+    let Some(mut extra) = studio.extra_fields.take() else {
+        return;
+    };
+    let present = serde_json::to_value(&*studio)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    extra.retain(|key, _| !present.contains_key(key));
+    if !extra.is_empty() {
+        studio.extra_fields = Some(extra);
+    }
 }
 
 pub async fn execute_postprocessor(video_paths: Vec<PathBuf>, ctx: &Context) -> AppResult<()> {
@@ -1339,6 +1395,7 @@ mod tests {
             template_name: "test template".into(),
             title: Some("title".into()),
             tid: Some(1),
+            creation_statement_id: None,
             copyright: Some(1),
             copyright_source: None,
             cover_path: None,
@@ -2902,5 +2959,142 @@ mod credit_tests {
             hits.load(Ordering::SeqCst) > login_hits,
             "server upload StatelessClient must route line probe & UPOS requests via configured proxy"
         );
+    }
+}
+
+#[cfg(test)]
+mod template_creation_statement_tests {
+    use super::*;
+    use crate::server::common::util::Recorder;
+    use crate::server::infrastructure::models::StreamerInfo;
+    use crate::server::infrastructure::models::upload_streamer::UploadStreamer;
+    use serde_json::{Value, json};
+
+    fn template() -> UploadStreamer {
+        serde_json::from_value(json!({
+            "id": 3,
+            "template_name": "羊",
+            "title": "羊",
+            "tid": 21,
+            "description": "",
+            "tags": ["直播回放"]
+        }))
+        .unwrap()
+    }
+
+    fn recorder() -> Recorder {
+        let date = chrono::DateTime::parse_from_rfc3339("2026-06-15T12:00:00Z")
+            .unwrap()
+            .to_utc();
+        Recorder::new(
+            None,
+            StreamerInfo::new("羊", "https://live.bilibili.com/1", "直播", date, ""),
+        )
+    }
+
+    fn template_body(configure: impl FnOnce(&mut UploadStreamer)) -> Value {
+        let mut upload_config = template();
+        configure(&mut upload_config);
+        let studio = studio_from_template(&upload_config, Vec::new(), &recorder());
+        serde_json::to_value(&studio).unwrap()
+    }
+
+    #[test]
+    fn legacy_self_made_omits_creation_statement_and_source() {
+        let body = template_body(|t| {
+            t.copyright = Some(1);
+            t.copyright_source = Some("https://example.com/live".into());
+            t.no_reprint = Some(0);
+        });
+        assert_eq!(body["copyright"], 1);
+        assert_eq!(body["no_reprint"], 1);
+        assert!(body.get("source").is_none());
+        assert!(body.get("creation_statement").is_none());
+        assert!(body.get("tid_v2").is_none());
+    }
+
+    #[test]
+    fn declaration_with_self_made_combines_copyright_and_statement() {
+        for id in [1, 2, 3, 4] {
+            let body = template_body(|t| {
+                t.copyright = Some(1);
+                t.creation_statement_id = Some(id);
+                t.copyright_source = Some("https://example.com/source".into());
+            });
+            assert_eq!(body["copyright"], 1);
+            assert_eq!(body["no_reprint"], 1);
+            assert_eq!(body["creation_statement"]["id"], id);
+            assert!(body.get("source").is_none());
+        }
+    }
+
+    #[test]
+    fn other_declaration_sets_copyright_3_and_no_reprint_0() {
+        for id in [-1, 1] {
+            let body = template_body(|t| {
+                t.copyright = Some(3);
+                t.creation_statement_id = Some(id);
+                t.copyright_source = Some("https://example.com/source".into());
+            });
+            assert_eq!(body["copyright"], 3);
+            assert_eq!(body["no_reprint"], 0);
+            assert_eq!(body["creation_statement"]["id"], id);
+            assert!(body.get("source").is_none());
+        }
+
+        let inferred = template_body(|t| {
+            t.copyright = None;
+            t.creation_statement_id = Some(-1);
+        });
+        assert_eq!(inferred["copyright"], 3);
+        assert_eq!(inferred["creation_statement"]["id"], -1);
+    }
+
+    #[test]
+    fn reprint_sends_source_without_creation_statement() {
+        let body = template_body(|t| {
+            t.copyright = Some(2);
+            t.creation_statement_id = Some(1);
+            t.no_reprint = Some(1);
+            t.copyright_source = Some("  https://b23.tv/abc  ".into());
+        });
+        assert_eq!(body["copyright"], 2);
+        assert_eq!(body["no_reprint"], 0);
+        assert_eq!(body["source"], "https://b23.tv/abc");
+        assert!(body.get("creation_statement").is_none());
+
+        let fallback = template_body(|t| {
+            t.copyright = Some(2);
+            t.copyright_source = None;
+        });
+        assert_eq!(fallback["source"], "https://live.bilibili.com/1");
+    }
+
+    #[test]
+    fn extra_fields_respect_first_class_creation_statement_without_duplicate_keys() {
+        let mut upload_config = template();
+        upload_config.copyright = Some(3);
+        upload_config.creation_statement_id = Some(1);
+        upload_config.extra_fields = Some(
+            r#"{"creation_statement":{"id":2},"source":"x","custom":{"k":1}}"#.into(),
+        );
+        let studio = studio_from_template(&upload_config, Vec::new(), &recorder());
+        let body = serde_json::to_value(&studio).unwrap();
+        assert_eq!(body["creation_statement"]["id"], 1);
+        assert_eq!(body["custom"]["k"], 1);
+        assert!(body.get("source").is_none());
+        let text = serde_json::to_string(&studio).unwrap();
+        assert_eq!(text.matches("\"creation_statement\"").count(), 1);
+    }
+
+    #[test]
+    fn reprint_extra_fields_cannot_add_creation_statement() {
+        let mut upload_config = template();
+        upload_config.copyright = Some(2);
+        upload_config.extra_fields = Some(r#"{"creation_statement":{"id":1}}"#.into());
+        let body = studio_from_template(&upload_config, Vec::new(), &recorder());
+        let body = serde_json::to_value(body).unwrap();
+        assert!(body.get("creation_statement").is_none());
+        assert_eq!(body["source"], "https://live.bilibili.com/1");
     }
 }

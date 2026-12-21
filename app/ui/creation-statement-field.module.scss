@@ -1,0 +1,36 @@
+/* 授权声明行直接复用 Semi Select 选项的 class，仅补齐按钮重置和提示文字排版。 */
+.authBlock {
+  border-top: 1px solid var(--biliup-border-subtle);
+}
+
+.authHint {
+  margin: 0;
+  padding: 4px 12px 0 32px;
+  color: var(--biliup-text-tertiary);
+  font-family: var(--biliup-font-sans);
+  font-size: var(--biliup-type-caption);
+  line-height: 16px;
+  cursor: default;
+}
+
+.authRow {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.authRow:hover:not(:disabled) {
+  background-color: var(--semi-color-fill-0);
+}
+
+.authRow:disabled {
+  cursor: not-allowed;
+}
+
+.authRow:focus-visible {
+  outline: 2px solid var(--biliup-accent);
+  outline-offset: -2px;
+}
