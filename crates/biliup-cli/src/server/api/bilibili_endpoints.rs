@@ -41,30 +41,87 @@ pub async fn archive_pre_endpoint(
     ))))
 }
 
-/// 新版投稿页的顶层分区列表（human_type2）
-pub async fn archive_human_type2_list_endpoint(
-    State(pool): State<ConnectionPool>,
-) -> Result<Json<serde_json::Value>, Response> {
+async fn first_available_bili(pool: &ConnectionPool) -> Result<BiliBili, Response> {
     let configurations = Configuration::select()
         .where_("key = 'bilibili-cookies'")
-        .fetch_all(&pool)
+        .fetch_all(pool)
         .await
         .change_context(AppError::Unknown)
         .map_err(report_to_response)?;
     for cookies in configurations {
         if let Ok(bili) = login_by_cookies(cookies.value, None).await {
-            return Ok(Json(
-                bili.human_type2_list()
-                    .await
-                    .change_context(AppError::Unknown)
-                    .map_err(report_to_response)?,
-            ));
+            return Ok(bili);
         }
     }
-
     Err(report_to_response(Report::from(AppError::Custom(
         "无可用 cookie 文件".to_string(),
     ))))
+}
+
+/// 新版投稿页的顶层分区列表（human_type2）
+pub async fn archive_human_type2_list_endpoint(
+    State(pool): State<ConnectionPool>,
+) -> Result<Json<serde_json::Value>, Response> {
+    let bili = first_available_bili(&pool).await?;
+    Ok(Json(
+        bili.human_type2_list()
+            .await
+            .change_context(AppError::Unknown)
+            .map_err(report_to_response)?,
+    ))
+}
+
+/// 新版投稿页的默认话题列表（搜索框为空时的候选，与「搜索更多话题」同源）
+#[derive(Debug, Deserialize)]
+pub struct TopicListQuery {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub type_id: Option<u32>,
+    #[serde(default)]
+    pub type_pid: Option<u32>,
+}
+
+/// 新版投稿页的话题搜索
+#[derive(Debug, Deserialize)]
+pub struct TopicSearchQuery {
+    pub keywords: String,
+}
+
+pub async fn archive_topic_list_endpoint(
+    State(pool): State<ConnectionPool>,
+    Query(query): Query<TopicListQuery>,
+) -> Result<Json<serde_json::Value>, Response> {
+    let bili = first_available_bili(&pool).await?;
+    Ok(Json(
+        bili.topic_type_list(
+            query.title.as_deref().unwrap_or_default(),
+            query.type_id,
+            query.type_pid,
+        )
+        .await
+        .change_context(AppError::Unknown)
+        .map_err(report_to_response)?,
+    ))
+}
+
+pub async fn archive_topic_search_endpoint(
+    State(pool): State<ConnectionPool>,
+    Query(query): Query<TopicSearchQuery>,
+) -> Result<Json<serde_json::Value>, Response> {
+    let keywords = query.keywords.trim();
+    if keywords.is_empty() {
+        return Err(report_to_response(Report::from(AppError::Custom(
+            "请输入话题关键词".to_string(),
+        ))));
+    }
+    let bili = first_available_bili(&pool).await?;
+    Ok(Json(
+        bili.topic_search(keywords)
+            .await
+            .change_context(AppError::Unknown)
+            .map_err(report_to_response)?,
+    ))
 }
 
 async fn get_registered_cookie(pool: &ConnectionPool, id: i64) -> Result<Configuration, Response> {

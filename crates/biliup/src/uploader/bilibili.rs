@@ -42,6 +42,26 @@ pub struct Studio {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub human_type2: Option<u32>,
 
+    /// 参与话题 ID；None 时不提交该键
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_id: Option<u32>,
+
+    /// 参与话题名称；None 时不提交该键
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_name: Option<String>,
+
+    /// 话题来源；None 时不提交该键
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_from: Option<String>,
+
+    /// 话题详情；None 时不提交该键
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_detail: Option<TopicDetail>,
+
     /// 创作声明；None 时不提交该键
     #[cfg_attr(feature = "cli", clap(skip))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,8 +124,9 @@ pub struct Studio {
     #[builder(default)]
     pub interactive: u8,
 
+    /// 活动 ID；None 时不提交该键
     #[cfg_attr(feature = "cli", clap(long))]
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mission_id: Option<u32>,
 
     /// 是否开启杜比音效, 0-关闭 1-开启
@@ -165,6 +186,13 @@ pub struct CreationStatement {
     pub id: i32,
 }
 
+/// 新版投稿页的「参与话题」来源信息。
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct TopicDetail {
+    pub from_topic_id: u32,
+    pub from_source: String,
+}
+
 #[cfg(feature = "cli")]
 fn parse_extra_fields(s: &str) -> std::result::Result<HashMap<String, Value>, String> {
     serde_json::from_str(s).map_err(|e| e.to_string())
@@ -172,6 +200,13 @@ fn parse_extra_fields(s: &str) -> std::result::Result<HashMap<String, Value>, St
 
 fn default_copyright() -> u8 {
     1
+}
+
+fn unix_millis() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or_default()
 }
 
 #[derive(Default, Debug, Serialize, Deserialize)]
@@ -934,6 +969,55 @@ impl BiliBili {
             .await?)
     }
 
+    /// 新版投稿页的默认话题列表（搜索框为空时的「参与话题」候选）
+    pub async fn topic_type_list(
+        &self,
+        title: &str,
+        type_id: Option<u32>,
+        type_pid: Option<u32>,
+    ) -> Result<Value> {
+        let mut params = vec![
+            ("pn", "0".to_string()),
+            ("ps", "200".to_string()),
+            ("title", title.to_string()),
+            ("zip_url", String::new()),
+            ("platform", "pc".to_string()),
+            ("t", unix_millis().to_string()),
+        ];
+        if let Some(type_id) = type_id {
+            params.push(("type_id", type_id.to_string()));
+        }
+        if let Some(type_pid) = type_pid {
+            params.push(("type_pid", type_pid.to_string()));
+        }
+        Ok(self
+            .client
+            .get("https://member.bilibili.com/x/vupre/web/topic/type/v2")
+            .query(&params)
+            .send()
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// 新版投稿页的话题搜索
+    pub async fn topic_search(&self, keywords: &str) -> Result<Value> {
+        let params = [
+            ("keywords", keywords.to_string()),
+            ("page_size", "50".to_string()),
+            ("offset", "0".to_string()),
+            ("t", unix_millis().to_string()),
+        ];
+        Ok(self
+            .client
+            .get("https://member.bilibili.com/x/vupre/web/topic/search")
+            .query(&params)
+            .send()
+            .await?
+            .json()
+            .await?)
+    }
+
     pub async fn recommend_tag(&self, subtype_id: u16, title: &str, key: &str) -> Result<Value> {
         self.recommend_tag_at(
             "https://member.bilibili.com/x/vupre/web/tag/recommend",
@@ -1685,7 +1769,7 @@ mod vid_and_cookie_tests {
 
 #[cfg(test)]
 mod studio_creation_statement_tests {
-    use super::{CreationStatement, Studio};
+    use super::{CreationStatement, Studio, TopicDetail};
     use serde_json::{Value, json};
 
     fn base_studio_json() -> Value {
@@ -1706,12 +1790,20 @@ mod studio_creation_statement_tests {
         let studio: Studio = serde_json::from_value(base_studio_json()).unwrap();
         assert!(studio.creation_statement.is_none());
         assert!(studio.human_type2.is_none());
+        assert!(studio.topic_id.is_none());
+        assert!(studio.topic_name.is_none());
+        assert!(studio.topic_from.is_none());
+        assert!(studio.topic_detail.is_none());
+        assert!(studio.mission_id.is_none());
         let value = serde_json::to_value(&studio).unwrap();
         assert_eq!(value["tid"], 95);
         assert!(value.get("creation_statement").is_none());
         assert!(value.get("human_type2").is_none());
         assert!(value.get("source").is_none());
         assert!(value.get("tid_v2").is_none());
+        for key in ["topic_id", "topic_name", "topic_from", "topic_detail", "mission_id"] {
+            assert!(value.get(key).is_none(), "unset {key} must not appear in JSON: {value}");
+        }
     }
 
     #[test]
@@ -1729,5 +1821,34 @@ mod studio_creation_statement_tests {
         assert_eq!(value["tid"], 95);
         assert_eq!(value["source"], "https://b23.tv/abc");
         assert_eq!(value["copyright"], 3);
+    }
+
+    #[test]
+    fn studio_json_serializes_topic_fields_with_bilibili_shape() {
+        let mut raw = base_studio_json();
+        raw["topic_id"] = json!(1338178);
+        raw["topic_name"] = json!("一起玩原神");
+        raw["topic_from"] = json!("search");
+        raw["topic_detail"] = json!({"from_topic_id": 1338178, "from_source": "arc.web.search"});
+        raw["mission_id"] = json!(4076381);
+        let studio: Studio = serde_json::from_value(raw).unwrap();
+        assert_eq!(studio.topic_id, Some(1338178));
+        assert_eq!(studio.topic_name.as_deref(), Some("一起玩原神"));
+        assert_eq!(studio.topic_from.as_deref(), Some("search"));
+        assert_eq!(
+            studio.topic_detail,
+            Some(TopicDetail {
+                from_topic_id: 1338178,
+                from_source: "arc.web.search".into(),
+            })
+        );
+        assert_eq!(studio.mission_id, Some(4076381));
+        let value = serde_json::to_value(&studio).unwrap();
+        assert_eq!(value["topic_id"], 1338178);
+        assert_eq!(value["topic_name"], "一起玩原神");
+        assert_eq!(value["topic_from"], "search");
+        assert_eq!(value["topic_detail"]["from_topic_id"], 1338178);
+        assert_eq!(value["topic_detail"]["from_source"], "arc.web.search");
+        assert_eq!(value["mission_id"], 4076381);
     }
 }

@@ -8,6 +8,9 @@ pub(crate) fn template() -> UploadStreamer {
         title: Some("{streamer} %Y-%m-%d 录播".into()),
         tid: Some(171),
         human_type2: None,
+        topic_id: None,
+        topic_name: None,
+        mission_id: None,
         creation_statement_id: None,
         copyright: Some(1),
         copyright_source: None,
@@ -348,8 +351,13 @@ fn override_json_round_trips_and_is_validated() {
     );
     assert!(serde_json::from_str::<StudioOverride>(r#"{"copyright":1}"#).is_err());
 
+    let max_tags = StudioOverride {
+        tags: Some((0..10).map(|i| i.to_string()).collect()),
+        ..Default::default()
+    };
+    assert_eq!(max_tags.validate(), Ok(()));
     let too_many = StudioOverride {
-        tags: Some((0..13).map(|i| i.to_string()).collect()),
+        tags: Some((0..11).map(|i| i.to_string()).collect()),
         ..Default::default()
     };
     assert!(too_many.validate().is_err());

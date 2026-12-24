@@ -3,6 +3,7 @@
 // 命令式渲染需要先注入 react-dom/client 的 createRoot,必须在任何 Semi 组件之前导入
 import '@douyinfe/semi-ui/react19-adapter'
 import './globals.css'
+import ScrollbarFade from './ui/ScrollbarFade'
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   // <head> 内联脚本会在水合前把 theme-mode 写到 <html> / <body> 上,这是有意为之;
@@ -29,6 +30,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             __html: `(function(){try{var t=document.documentElement.getAttribute('theme-mode')||'light';document.body.setAttribute('theme-mode',t);}catch(e){}})();`,
           }}
         />
+        <ScrollbarFade />
         {children}
       </body>
     </html>

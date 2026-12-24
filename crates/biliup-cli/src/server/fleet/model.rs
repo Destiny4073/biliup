@@ -139,6 +139,15 @@ pub struct TemplateSpec {
     /// 新版分区 human_type2（可选，与 tid 可同时设置）
     #[serde(default)]
     pub human_type2: Option<u32>,
+    /// 参与话题 ID
+    #[serde(default)]
+    pub topic_id: Option<u32>,
+    /// 参与话题名称
+    #[serde(default)]
+    pub topic_name: Option<String>,
+    /// 话题对应的活动 ID
+    #[serde(default)]
+    pub mission_id: Option<u32>,
     #[serde(default)]
     pub creation_statement_id: Option<i32>,
     #[serde(default)]

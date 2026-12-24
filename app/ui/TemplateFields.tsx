@@ -3,6 +3,7 @@ import { FormFCChild } from '@douyinfe/semi-ui/lib/es/form'
 import {
   IconChevronDown,
   IconChevronUp,
+  IconHash,
   IconMinusCircle,
   IconPlusCircle,
 } from '@douyinfe/semi-icons'
@@ -18,12 +19,16 @@ import {
   Notification,
   ScrollList,
   ScrollItem,
+  Tag,
   // TextArea,
   useFormState,
 } from '@douyinfe/semi-ui'
 import { BiliType, StudioEntity } from '../lib/api-streamer'
+import { MAX_TAG_CHARS, MAX_TAGS } from '../lib/upload-template'
 import { useBiliUsers, useHumanType2List, useTypeTree } from '../lib/use-streamers'
 import CreationStatementField from './CreationStatementField'
+import TopicSelectField from './TopicSelectField'
+import styles from './template-fields.module.scss'
 import { errorMessage } from '../lib/use-fleet'
 
 /** 切换手动投稿模板时清空上次勾选的文件列表，避免跨模板误投重复录像 */
@@ -142,7 +147,7 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
     TagInput,
     TextArea,
   } = Form
-  const { Text } = Typography
+  const { Text, Paragraph } = Typography
   const { typeTree, isError, isLoading } = useTypeTree()
   const { humanType2List } = useHumanType2List()
   const humanType2Options = useMemo(() => {
@@ -377,8 +382,8 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
           emptyContent="暂无新版分区数据"
         />
         <TagInput
-          max={12}
-          maxLength={20}
+          max={MAX_TAGS}
+          maxLength={MAX_TAG_CHARS}
           field="tags"
           label="标签"
           allowDuplicates={false}
@@ -387,11 +392,48 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
           placeholder="可用英文逗号分隔以批量输入标签，失焦/Enter 以保存"
           style={{ width: '100%', maxWidth: 560 }}
           rules={[{ required: true, message: 'Tag不能为空' }]}
+          renderTagItem={(value, index, onClose) => {
+            const isTopic =
+              Boolean(values?.topic_name) && value === values.topic_name
+            return (
+              <Tag
+                key={`${index}-${value}`}
+                className={`semi-tagInput-wrapper-tag semi-tagInput-wrapper-tag-size-large ${
+                  isTopic ? styles.topicTag : ''
+                }`}
+                color="white"
+                size="large"
+                type="light"
+                closable
+                onClose={onClose}
+                aria-label={`Closable Tag: ${value}`}
+              >
+                <span className={styles.topicTagContent}>
+                  {isTopic ? (
+                    <IconHash size="small" className={styles.topicTagIcon} />
+                  ) : null}
+                  <Paragraph
+                    className="semi-tagInput-wrapper-typo"
+                    ellipsis={{ showTooltip: true, rows: 1 }}
+                  >
+                    {value}
+                  </Paragraph>
+                </span>
+              </Tag>
+            )
+          }}
+          onRemove={(removedValue) => {
+            if (values?.topic_name && removedValue === values.topic_name) {
+              formApi.setValue('topic_id', null)
+              formApi.setValue('topic_name', null)
+              formApi.setValue('mission_id', null)
+            }
+          }}
           onExceed={v => {
             Notification.warning({
               title: '标签输入错误',
               position: 'top',
-              content: '标签数量不能超过12个',
+              content: `标签数量不能超过${MAX_TAGS}个`,
               duration: 3,
             })
           }}
@@ -399,11 +441,14 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
             Notification.warning({
               title: '标签输入错误',
               position: 'top',
-              content: '单个标签字数不能超过20',
+              content: `单个标签字数不能超过${MAX_TAG_CHARS}`,
               duration: 3,
             })
           }}
         />
+        <Form.Slot label="参与话题">
+          <TopicSelectField />
+        </Form.Slot>
         <Input
           field="cover_path"
           label="视频封面"

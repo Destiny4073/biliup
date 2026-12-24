@@ -228,6 +228,9 @@ export interface FleetTemplate {
   tid: number | null
   human_type2: number | null
   creation_statement_id: number | null
+  topic_id: number | null
+  topic_name: string | null
+  mission_id: number | null
   copyright: number | null
   copyright_source: string | null
   cover_path: string | null

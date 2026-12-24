@@ -1,5 +1,8 @@
 /** 上传模板表单与接口字段之间的换算，新建 / 编辑 / Fleet 模板共用。 */
 
+import { MAX_TAGS } from './publish'
+export { MAX_TAGS, MAX_TAG_CHARS } from './publish'
+
 export const CREATION_STATEMENT_NONE = -1
 export const CREATION_STATEMENT_REPRINT = 'reprint'
 
@@ -27,6 +30,9 @@ export function templateFormDefaults() {
     copyright: 2,
     creation_statement_id: null as number | null,
     no_reprint: 0,
+    topic_id: null as number | null,
+    topic_name: null as string | null,
+    mission_id: null as number | null,
   }
 }
 
@@ -34,6 +40,9 @@ export function templateFormDefaults() {
 export function templateToFormValues(data: {
   copyright?: number | null
   creation_statement_id?: number | null
+  topic_id?: number | null
+  topic_name?: string | null
+  mission_id?: number | null
 }) {
   // 缺少版权类型的旧数据按默认「内容为转载」回显
   const copyright =
@@ -44,6 +53,9 @@ export function templateToFormValues(data: {
     creation_statement_id:
       copyright === 2 ? null : (data.creation_statement_id ?? null),
     no_reprint: copyright === 1 ? 1 : 0,
+    topic_id: data.topic_id ?? null,
+    topic_name: data.topic_name ?? null,
+    mission_id: data.mission_id ?? null,
   }
 }
 
@@ -57,10 +69,46 @@ export function templateFormPayload(values: Record<string, any>) {
     rawStatement === undefined || rawStatement === null || rawStatement === ''
       ? null
       : Number(rawStatement)
+  const rawTopic = values.topic_id
+  const topicId =
+    rawTopic === undefined || rawTopic === null || rawTopic === '' ? null : Number(rawTopic)
+  const topicName = topicId == null ? null : (values.topic_name ?? null)
+  const rawMission = values.mission_id
+  const missionId =
+    topicId == null
+      ? null
+      : rawMission === undefined || rawMission === null || rawMission === ''
+        ? 0
+        : Number(rawMission)
   return {
     copyright,
     no_reprint: copyright === 1 ? 1 : 0,
     copyright_source: isReprint ? (values.copyright_source ?? '') : '',
     creation_statement_id: isReprint ? null : statement,
+    topic_id: topicId,
+    topic_name: topicName,
+    mission_id: missionId,
   }
+}
+
+/** 选中话题时把同名标签移动到标签列表最前面；替换话题时移除旧话题标签 */
+export function tagsAfterTopicSelected(
+  tags: string[] | null | undefined,
+  previousTopicName: string | null | undefined,
+  topicName: string
+): string[] {
+  const rest = (tags ?? []).filter(
+    (tag) => tag !== topicName && tag !== previousTopicName
+  )
+  const next = [topicName, ...rest]
+  return next.length > MAX_TAGS ? next.slice(0, MAX_TAGS) : next
+}
+
+/** 清除话题 / 在标签位置叉掉话题标签时，同步移除该标签 */
+export function tagsAfterTopicRemoved(
+  tags: string[] | null | undefined,
+  topicName: string | null | undefined
+): string[] {
+  if (!topicName) return tags ?? []
+  return (tags ?? []).filter((tag) => tag !== topicName)
 }

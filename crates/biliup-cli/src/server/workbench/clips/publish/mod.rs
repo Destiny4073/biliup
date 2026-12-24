@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 /// B 站的限制。
 pub const MAX_TITLE_CHARS: usize = 80;
 pub const MAX_DESC_CHARS: usize = 2000;
-pub const MAX_TAGS: usize = 12;
+pub const MAX_TAGS: usize = 10;
 pub const MAX_TAG_CHARS: usize = 20;
 /// 一个多 P 稿件最多合几个切片。
 pub const MAX_PARTS: usize = 100;

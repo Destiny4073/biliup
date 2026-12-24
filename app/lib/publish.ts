@@ -21,7 +21,7 @@ export interface StudioOverride {
 /** 与后端一致 */
 export const MAX_ARCHIVE_TITLE = 80
 export const MAX_DESC = 2000
-export const MAX_TAGS = 12
+export const MAX_TAGS = 10
 export const MAX_TAG_CHARS = 20
 export const MAX_BATCH = 50
 export const MAX_PARTS = 100

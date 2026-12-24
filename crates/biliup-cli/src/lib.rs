@@ -349,6 +349,9 @@ fn to_upload_streamer_insert(
             })
             .transpose()?,
         human_type2: streamer.human_type2,
+        topic_id: streamer.topic_id,
+        topic_name: streamer.topic_name.clone(),
+        mission_id: streamer.mission_id,
         creation_statement_id: streamer.creation_statement_id,
         copyright: streamer.copyright,
         copyright_source: streamer.copyright_source.clone(),
@@ -393,6 +396,9 @@ fn has_upload_config(streamer: &StreamerConfig) -> bool {
     streamer.title.is_some()
         || streamer.tid.is_some()
         || streamer.human_type2.is_some()
+        || streamer.topic_id.is_some()
+        || streamer.topic_name.is_some()
+        || streamer.mission_id.is_some()
         || streamer.creation_statement_id.is_some()
         || streamer.copyright.is_some()
         || streamer.copyright_source.is_some()
@@ -516,6 +522,9 @@ mod template_creation_config_tests {
             tid: Some(95),
             human_type2: Some(1001),
             creation_statement_id: Some(1),
+            topic_id: Some(1338178),
+            topic_name: Some("一起玩原神".into()),
+            mission_id: Some(4076381),
             tags: Some(vec!["tag".into()]),
             ..Default::default()
         };
@@ -526,6 +535,9 @@ mod template_creation_config_tests {
         assert_eq!(insert.tid, Some(95));
         assert_eq!(insert.human_type2, Some(1001));
         assert_eq!(insert.creation_statement_id, Some(1));
+        assert_eq!(insert.topic_id, Some(1338178));
+        assert_eq!(insert.topic_name.as_deref(), Some("一起玩原神"));
+        assert_eq!(insert.mission_id, Some(4076381));
     }
 
     #[test]
@@ -552,5 +564,21 @@ mod template_creation_config_tests {
             .unwrap()
             .expect("should create insert");
         assert_eq!(insert.human_type2, Some(1001));
+    }
+
+    #[test]
+    fn topic_alone_counts_as_upload_config() {
+        let streamer = StreamerConfig {
+            topic_id: Some(61457),
+            topic_name: Some("原神原神原神".into()),
+            ..Default::default()
+        };
+        assert!(has_upload_config(&streamer));
+        let insert = to_upload_streamer_insert("demo", &streamer, None)
+            .unwrap()
+            .expect("should create insert");
+        assert_eq!(insert.topic_id, Some(61457));
+        assert_eq!(insert.topic_name.as_deref(), Some("原神原神原神"));
+        assert_eq!(insert.mission_id, None);
     }
 }

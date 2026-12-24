@@ -491,6 +491,18 @@ pub struct StreamerConfig {
     #[serde(default)]
     pub human_type2: Option<u32>,
 
+    /// 参与话题 ID
+    #[serde(default)]
+    pub topic_id: Option<u32>,
+
+    /// 参与话题名称
+    #[serde(default)]
+    pub topic_name: Option<String>,
+
+    /// 话题对应的活动 ID
+    #[serde(default)]
+    pub mission_id: Option<u32>,
+
     /// 创作声明：-1 内容无需标注 / 1 含AI生成内容 / 2 含虚构演绎内容 / 3 内容含营销信息 / 4 个人观点，仅供参考；转载时为空
     #[serde(default)]
     pub creation_statement_id: Option<i32>,
@@ -1268,17 +1280,26 @@ streamers:
     }
 #[test]
     fn streamer_config_round_trips_creation_statement_id() {
-        let raw = r#"{"url":["https://example.com"],"tid":95,"human_type2":1001,"creation_statement_id":1,"tags":["a"]}"#;
+        let raw = r#"{"url":["https://example.com"],"tid":95,"human_type2":1001,"creation_statement_id":1,"topic_id":1338178,"topic_name":"一起玩原神","mission_id":4076381,"tags":["a"]}"#;
         let cfg: StreamerConfig = serde_json::from_str(raw).unwrap();
         assert_eq!(cfg.tid, Some(95));
         assert_eq!(cfg.human_type2, Some(1001));
         assert_eq!(cfg.creation_statement_id, Some(1));
+        assert_eq!(cfg.topic_id, Some(1338178));
+        assert_eq!(cfg.topic_name.as_deref(), Some("一起玩原神"));
+        assert_eq!(cfg.mission_id, Some(4076381));
         let back = serde_json::to_value(&cfg).unwrap();
         assert_eq!(back["human_type2"], 1001);
         assert_eq!(back["creation_statement_id"], 1);
+        assert_eq!(back["topic_id"], 1338178);
+        assert_eq!(back["topic_name"], "一起玩原神");
+        assert_eq!(back["mission_id"], 4076381);
         let legacy: StreamerConfig =
             serde_json::from_str(r#"{"url":["https://example.com"],"tid":171}"#).unwrap();
         assert!(legacy.human_type2.is_none());
         assert!(legacy.creation_statement_id.is_none());
+        assert!(legacy.topic_id.is_none());
+        assert!(legacy.topic_name.is_none());
+        assert!(legacy.mission_id.is_none());
     }
 }

@@ -17,6 +17,12 @@ pub struct UploadStreamer {
     pub tid: Option<u16>,
     /// 新版分区 human_type2
     pub human_type2: Option<u32>,
+    /// 参与话题 ID
+    pub topic_id: Option<u32>,
+    /// 参与话题名称
+    pub topic_name: Option<String>,
+    /// 话题对应的活动 ID
+    pub mission_id: Option<u32>,
     /// 创作声明：-1 内容无需标注 / 1 含AI生成内容 / 2 含虚构演绎内容 / 3 内容含营销信息 / 4 个人观点，仅供参考；转载时为空
     pub creation_statement_id: Option<i32>,
     /// 版权类型（1-自制，2-转载，3-其他创作声明）
@@ -70,6 +76,9 @@ pub struct InsertUploadStreamer {
     pub title: Option<String>,
     pub tid: Option<u16>,
     pub human_type2: Option<u32>,
+    pub topic_id: Option<u32>,
+    pub topic_name: Option<String>,
+    pub mission_id: Option<u32>,
     pub creation_statement_id: Option<i32>,
     pub copyright: Option<u8>,
     pub copyright_source: Option<String>,

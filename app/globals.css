@@ -31,70 +31,121 @@ a:hover {
   outline-offset: 2px;
 }
 
+/* 隐藏原生滚动条且不保留布局占位，滚动条统一由 ScrollbarFade 悬浮覆盖层绘制；
+   避免 Chromium 下祖先 :hover 不重绘滚动条伪元素导致「必须碰到滑块才显示、不自动隐藏」 */
 .semi-light-scrollbar::-webkit-scrollbar,
 .semi-light-scrollbar ::-webkit-scrollbar,
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+::-webkit-scrollbar,
+body::-webkit-scrollbar,
+html::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+html,
+body,
+.semi-light-scrollbar {
+  scrollbar-width: none;
 }
 
 .semi-light-scrollbar::-webkit-scrollbar-track,
 .semi-light-scrollbar ::-webkit-scrollbar-track,
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.semi-light-scrollbar::-webkit-scrollbar-corner,
-.semi-light-scrollbar ::-webkit-scrollbar-corner,
-::-webkit-scrollbar-corner {
-  background-color: transparent;
-}
-
-.semi-light-scrollbar::-webkit-scrollbar-thumb,
-.semi-light-scrollbar ::-webkit-scrollbar-thumb,
-::-webkit-scrollbar-thumb {
-  border-radius: var(--biliup-radius-sm);
-  background: transparent;
-  transition: background-color var(--biliup-duration-base) var(--biliup-ease-standard);
-}
-
-.semi-light-scrollbar:hover::-webkit-scrollbar-thumb,
-.semi-light-scrollbar :hover::-webkit-scrollbar-thumb,
-:hover::-webkit-scrollbar-thumb {
-  background: var(--biliup-border-strong);
-}
-
-.semi-light-scrollbar::-webkit-scrollbar-thumb:hover,
-.semi-light-scrollbar ::-webkit-scrollbar-thumb:hover,
-::-webkit-scrollbar-thumb:hover {
-  background: var(--biliup-text-tertiary);
-}
-
-body::-webkit-scrollbar,
-html::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
+::-webkit-scrollbar-track,
 body::-webkit-scrollbar-track,
 html::-webkit-scrollbar-track {
   background: transparent;
 }
 
+.semi-light-scrollbar::-webkit-scrollbar-corner,
+.semi-light-scrollbar ::-webkit-scrollbar-corner,
+::-webkit-scrollbar-corner,
 body::-webkit-scrollbar-corner,
 html::-webkit-scrollbar-corner {
   background-color: transparent;
 }
 
+.semi-light-scrollbar::-webkit-scrollbar-thumb,
+.semi-light-scrollbar ::-webkit-scrollbar-thumb,
+::-webkit-scrollbar-thumb,
 body::-webkit-scrollbar-thumb,
 html::-webkit-scrollbar-thumb {
   border-radius: var(--biliup-radius-sm);
-  background: var(--biliup-border-strong);
+  background: transparent;
 }
 
-body::-webkit-scrollbar-thumb:hover,
-html::-webkit-scrollbar-thumb:hover {
+/* 全局覆盖式滚动条：默认隐藏，鼠标进入整条滚动条区域立即显示（无渐显），
+   移开后等待 2 秒渐隐；滑块使用原深色样式，显隐全部由 JS 控制 */
+.biliup-sb-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 9990;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.biliup-sb-track {
+  position: fixed;
+  background: transparent;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.biliup-sb-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: var(--biliup-radius-sm);
+  background: var(--biliup-border-strong);
+  opacity: 0;
+  transition: none;
+  will-change: transform, opacity;
+}
+
+/* 显隐由 ScrollbarFade 的 JS 状态控制：显示立即出现（无渐显），移开 2 秒后渐隐 */
+.biliup-sb-track.visible .biliup-sb-thumb {
+  opacity: 1;
+  transition: none;
+}
+
+.biliup-sb-track.fading .biliup-sb-thumb {
+  opacity: 0;
+  transition: opacity 240ms var(--biliup-ease-standard);
+}
+
+.biliup-sb-thumb.hot,
+.biliup-sb-track.dragging .biliup-sb-thumb {
   background: var(--biliup-text-tertiary);
+}
+
+/* 触摸屏：隐藏状态不拦截边缘手势，滚动显示后扩大可拖动命中区 */
+@media (pointer: coarse) {
+  .biliup-sb-track {
+    pointer-events: none;
+  }
+
+  .biliup-sb-track.visible {
+    pointer-events: auto;
+  }
+
+  .biliup-sb-track.visible::before {
+    content: "";
+    position: absolute;
+    pointer-events: auto;
+  }
+
+  .biliup-sb-y.visible::before {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: -12px;
+  }
+
+  .biliup-sb-x.visible::before {
+    top: -12px;
+    right: 0;
+    bottom: 0;
+    left: 0;
+  }
 }
 
 .semi-navigation-header-logo {

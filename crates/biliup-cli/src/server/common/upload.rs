@@ -15,7 +15,7 @@ use crate::server::infrastructure::models::hook_step::{
 use crate::server::infrastructure::models::upload_streamer::UploadStreamer;
 use crate::server::workbench::retention::Retention;
 use async_channel::Receiver;
-use biliup::bilibili::{BiliBili, CreationStatement, Credit, ResponseData, Studio, Video};
+use biliup::bilibili::{BiliBili, CreationStatement, Credit, ResponseData, Studio, TopicDetail, Video};
 use biliup::client::StatelessClient;
 use biliup::credential::login_by_cookies;
 use biliup::error::Kind;
@@ -1262,6 +1262,20 @@ pub(crate) fn studio_from_template(
         extra_fields.remove("source");
     }
 
+    // 参与话题：只从话题列表里选的单个话题；同时带上该话题对应的活动 ID。
+    // 话题由前端同步写进标签列表，这里按话题自身字段提交。
+    let topic_id = upload_config.topic_id;
+    let topic_name = upload_config
+        .topic_name
+        .clone()
+        .filter(|name| !name.trim().is_empty());
+    let topic_from = topic_id.map(|_| "search".to_string());
+    let topic_detail = topic_id.map(|id| TopicDetail {
+        from_topic_id: id,
+        from_source: "arc.web.search".to_string(),
+    });
+    let mission_id = topic_id.and(upload_config.mission_id);
+
     let mut studio = Studio::builder()
         .desc(desc)
         .maybe_dtime(scheduled_publish_ts(upload_config.dtime, now_unix()))
@@ -1272,6 +1286,11 @@ pub(crate) fn studio_from_template(
         .tag(upload_config.tags.join(","))
         .maybe_tid(upload_config.tid)
         .maybe_human_type2(upload_config.human_type2)
+        .maybe_topic_id(topic_id)
+        .maybe_topic_name(topic_name)
+        .maybe_topic_from(topic_from)
+        .maybe_topic_detail(topic_detail)
+        .maybe_mission_id(mission_id)
         .maybe_creation_statement(creation_statement)
         .title(title)
         .videos(videos)
@@ -1398,6 +1417,9 @@ mod tests {
             title: Some("title".into()),
             tid: Some(1),
             human_type2: None,
+            topic_id: None,
+            topic_name: None,
+            mission_id: None,
             creation_statement_id: None,
             copyright: Some(1),
             copyright_source: None,
@@ -3015,6 +3037,15 @@ mod template_creation_statement_tests {
         assert!(body.get("creation_statement").is_none());
         assert!(body.get("human_type2").is_none());
         assert!(body.get("tid_v2").is_none());
+        for key in [
+            "topic_id",
+            "topic_name",
+            "topic_from",
+            "topic_detail",
+            "mission_id",
+        ] {
+            assert!(body.get(key).is_none(), "legacy template must omit {key}: {body}");
+        }
     }
 
     #[test]
@@ -3112,5 +3143,47 @@ mod template_creation_statement_tests {
         let body = serde_json::to_value(body).unwrap();
         assert!(body.get("creation_statement").is_none());
         assert_eq!(body["source"], "https://live.bilibili.com/1");
+    }
+
+    #[test]
+    fn topic_selection_sends_topic_fields_and_activity_id() {
+        let body = template_body(|t| {
+            t.topic_id = Some(1338178);
+            t.topic_name = Some("一起玩原神".into());
+            t.mission_id = Some(4076381);
+            t.tags = vec!["一起玩原神".into(), "主播".into()];
+        });
+        assert_eq!(body["topic_id"], 1338178);
+        assert_eq!(body["topic_name"], "一起玩原神");
+        assert_eq!(body["topic_from"], "search");
+        assert_eq!(body["topic_detail"]["from_topic_id"], 1338178);
+        assert_eq!(body["topic_detail"]["from_source"], "arc.web.search");
+        assert_eq!(body["mission_id"], 4076381);
+        assert_eq!(body["tag"], "一起玩原神,主播");
+    }
+
+    #[test]
+    fn topic_without_activity_sends_zero_mission_id() {
+        let body = template_body(|t| {
+            t.topic_id = Some(61457);
+            t.topic_name = Some("原神原神原神".into());
+            t.mission_id = Some(0);
+        });
+        assert_eq!(body["topic_id"], 61457);
+        assert_eq!(body["mission_id"], 0);
+    }
+
+    #[test]
+    fn legacy_extra_fields_mission_id_still_passes_through_without_topic() {
+        let mut upload_config = template();
+        upload_config.extra_fields = Some(r#"{"mission_id":12345}"#.into());
+        let body = serde_json::to_value(studio_from_template(
+            &upload_config,
+            Vec::new(),
+            &recorder(),
+        ))
+        .unwrap();
+        assert_eq!(body["mission_id"], 12345);
+        assert!(body.get("topic_id").is_none());
     }
 }

@@ -131,6 +131,10 @@ tid: number;
 	/** 新版分区 human_type2（可选，与旧版 tid 可同时设置） */
 	human_type2?: number | null;
 	creation_statement_id?: number | null;
+	/** 参与话题 ID */
+	topic_id?: number | null;
+	/** 参与话题名称 */
+	topic_name?: string | null;
 	cover_path: string;
 	title: string;
 	description: string;
@@ -138,7 +142,7 @@ tid: number;
 	tags: string[];
 	dtime: number;
 	// interactive: number;
-	mission_id?: number;
+	mission_id?: number | null;
 	dolby: number;
 	hires: number;
 	no_reprint: number;

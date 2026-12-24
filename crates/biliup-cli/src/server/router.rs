@@ -3,8 +3,8 @@ use crate::server::api::auto_clip::{
     start_session_auto_clip, test_auto_clip,
 };
 use crate::server::api::bilibili_endpoints::{
-    archive_human_type2_list_endpoint, archive_pre_endpoint, get_user_archives_endpoint,
-    get_user_profile_endpoint,
+    archive_human_type2_list_endpoint, archive_pre_endpoint, archive_topic_list_endpoint,
+    archive_topic_search_endpoint, get_user_archives_endpoint, get_user_profile_endpoint,
 };
 use crate::server::api::clip_publish::{
     cover_route, get_session_thumb, list_publish_jobs, preview_publish, publish_batch,
@@ -372,6 +372,14 @@ pub fn router(service_register: ServiceRegister) -> Router<()> {
             "/bili/archive/human/type2/list",
             get(archive_human_type2_list_endpoint),
         ) // 新版投稿页顶层分区列表
+        .route(
+            "/bili/archive/topic/list",
+            get(archive_topic_list_endpoint),
+        ) // 新版投稿页默认话题列表
+        .route(
+            "/bili/archive/topic/search",
+            get(archive_topic_search_endpoint),
+        ) // 新版投稿页话题搜索
         // 认证相关路由
         .route("/v1/get_qrcode", get(get_qrcode)) // 获取二维码
         .route("/v1/login_by_qrcode", post(login_by_qrcode)) // 二维码登录
