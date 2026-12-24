@@ -587,7 +587,7 @@ mod tests {
             ),
             (
                 21,
-                "5f64b6e7ae2dc9f6dece9ef8e6558f4ca0db90b28c7af1daf0df9fb1b17d5e67c2381b250090e1eeae7ad3626cb88368",
+                "e977d63c4c8f4aa59d412c70cea25c65697b4cbd8f403881a139295de57a1894db60e6fe550e6a33d51c4364402e8bc0",
             ),
         ];
         let embedded = sqlx::migrate!();

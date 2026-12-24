@@ -33,6 +33,9 @@ export function templateFormDefaults() {
     topic_id: null as number | null,
     topic_name: null as string | null,
     mission_id: null as number | null,
+    season_id: null as number | null,
+    season_name: null as string | null,
+    no_disturbance: false,
   }
 }
 
@@ -43,6 +46,9 @@ export function templateToFormValues(data: {
   topic_id?: number | null
   topic_name?: string | null
   mission_id?: number | null
+  season_id?: number | null
+  season_name?: string | null
+  no_disturbance?: number | null | boolean
 }) {
   // 缺少版权类型的旧数据按默认「内容为转载」回显
   const copyright =
@@ -56,6 +62,10 @@ export function templateToFormValues(data: {
     topic_id: data.topic_id ?? null,
     topic_name: data.topic_name ?? null,
     mission_id: data.mission_id ?? null,
+    season_id: data.season_id ?? null,
+    season_name: data.season_name ?? null,
+    // 上传模板里存的是 0 / 1；Fleet 模板也可能是布尔值
+    no_disturbance: data.no_disturbance === 1 || data.no_disturbance === true,
   }
 }
 
@@ -80,6 +90,18 @@ export function templateFormPayload(values: Record<string, any>) {
       : rawMission === undefined || rawMission === null || rawMission === ''
         ? 0
         : Number(rawMission)
+  const rawSeason = values.season_id
+  const seasonNumber = Number(rawSeason)
+  const seasonId =
+    rawSeason === undefined ||
+    rawSeason === null ||
+    rawSeason === '' ||
+    !Number.isFinite(seasonNumber)
+      ? null
+      : seasonNumber
+  const seasonName = seasonId == null ? null : (values.season_name ?? null)
+  // 只有选择了合集才提交「此稿件不生成更新推送」；清除合集后为 null（序列化时省略该键）
+  const noDisturbance = seasonId == null ? null : values.no_disturbance ? 1 : 0
   return {
     copyright,
     no_reprint: copyright === 1 ? 1 : 0,
@@ -88,6 +110,9 @@ export function templateFormPayload(values: Record<string, any>) {
     topic_id: topicId,
     topic_name: topicName,
     mission_id: missionId,
+    season_id: seasonId,
+    season_name: seasonName,
+    no_disturbance: noDisturbance,
   }
 }
 

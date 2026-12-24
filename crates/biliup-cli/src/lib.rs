@@ -352,6 +352,9 @@ fn to_upload_streamer_insert(
         topic_id: streamer.topic_id,
         topic_name: streamer.topic_name.clone(),
         mission_id: streamer.mission_id,
+        season_id: streamer.season_id,
+        season_name: streamer.season_name.clone(),
+        no_disturbance: streamer.no_disturbance,
         creation_statement_id: streamer.creation_statement_id,
         copyright: streamer.copyright,
         copyright_source: streamer.copyright_source.clone(),
@@ -399,6 +402,9 @@ fn has_upload_config(streamer: &StreamerConfig) -> bool {
         || streamer.topic_id.is_some()
         || streamer.topic_name.is_some()
         || streamer.mission_id.is_some()
+        || streamer.season_id.is_some()
+        || streamer.season_name.is_some()
+        || streamer.no_disturbance.is_some()
         || streamer.creation_statement_id.is_some()
         || streamer.copyright.is_some()
         || streamer.copyright_source.is_some()

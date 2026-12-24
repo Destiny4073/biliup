@@ -243,6 +243,7 @@ mod tests {
         ("GET", "/bili/archive/human/type2/list"),
         ("GET", "/bili/archive/topic/list"),
         ("GET", "/bili/archive/topic/search"),
+        ("GET", "/bili/archive/season/list"),
         ("GET", "/v1/get_qrcode"),
         ("POST", "/v1/login_by_qrcode"),
         ("GET", "/v1/videos"),
@@ -332,6 +333,7 @@ mod tests {
             | ("GET", "/bili/archive/human/type2/list")
             | ("GET", "/bili/archive/topic/list")
             | ("GET", "/bili/archive/topic/search")
+            | ("GET", "/bili/archive/season/list")
             | ("POST", "/v1/uploads")
             | ("POST", "/v1/vod/probe")
             | ("POST", "/v1/vod/tasks")
@@ -431,6 +433,7 @@ mod tests {
             .route("/bili/archive/human/type2/list", ok())
             .route("/bili/archive/topic/list", ok())
             .route("/bili/archive/topic/search", ok())
+            .route("/bili/archive/season/list", ok())
             .route("/v1/get_qrcode", ok())
             .route("/v1/login_by_qrcode", post(|| async { StatusCode::OK }))
             .route("/v1/videos", ok())

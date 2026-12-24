@@ -129,6 +129,18 @@ pub struct Studio {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mission_id: Option<u32>,
 
+    /// 加入合集 ID；None 时不提交该键
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_id: Option<u64>,
+
+    /// 此稿件不生成更新推送：1 不生成 / 0 生成；未选择合集时不提交该键
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_disturbance: Option<u8>,
+
+    // #[clap(long, default_value = "0")]
+    // pub act_reserve_create: u8,
     /// 是否开启杜比音效, 0-关闭 1-开启
     #[cfg_attr(feature = "cli", clap(long, default_value = "0"))]
     #[serde(default)]
@@ -1850,5 +1862,23 @@ mod studio_creation_statement_tests {
         assert_eq!(value["topic_detail"]["from_topic_id"], 1338178);
         assert_eq!(value["topic_detail"]["from_source"], "arc.web.search");
         assert_eq!(value["mission_id"], 4076381);
+    }
+
+    #[test]
+    fn studio_season_fields_omit_when_unset_and_serialize_when_set() {
+        let unset: Studio = serde_json::from_value(base_studio_json()).unwrap();
+        let value = serde_json::to_value(&unset).unwrap();
+        assert!(value.get("season_id").is_none());
+        assert!(value.get("no_disturbance").is_none());
+
+        let mut raw = base_studio_json();
+        raw["season_id"] = json!(9794946);
+        raw["no_disturbance"] = json!(1);
+        let studio: Studio = serde_json::from_value(raw).unwrap();
+        assert_eq!(studio.season_id, Some(9794946));
+        assert_eq!(studio.no_disturbance, Some(1));
+        let value = serde_json::to_value(&studio).unwrap();
+        assert_eq!(value["season_id"], 9794946);
+        assert_eq!(value["no_disturbance"], 1);
     }
 }

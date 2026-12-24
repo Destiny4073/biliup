@@ -1173,6 +1173,7 @@ pub(crate) async fn build_studio(
     recorder: &Recorder,
 ) -> AppResult<Studio> {
     let mut studio = studio_from_template(upload_config, videos, recorder);
+    apply_template_season(&mut studio, upload_config);
     // 处理封面上传。
     //
     // 这里必须“读不到就退化成不带封面”，不能把本地路径原样交给投稿接口：
@@ -1205,6 +1206,24 @@ pub(crate) async fn build_studio(
     }
 
     Ok(studio)
+}
+
+/// 只在录像/文件投稿入口（`build_studio`）应用模板合集；切片与导出成片直接调用
+/// `studio_from_template`，不会继承模板里的合集设置。
+fn apply_template_season(studio: &mut Studio, upload_config: &UploadStreamer) {
+    let season_id = upload_config
+        .season_id
+        .and_then(|id| u64::try_from(id).ok())
+        .filter(|id| *id > 0);
+    studio.season_id = season_id;
+    studio.no_disturbance = season_id.map(|_| upload_config.no_disturbance.unwrap_or(0));
+    if let Some(extra) = studio.extra_fields.as_mut() {
+        extra.remove("season_id");
+        extra.remove("no_disturbance");
+        if extra.is_empty() {
+            studio.extra_fields = None;
+        }
+    }
 }
 
 /// 按上传模板拼出稿件；`cover` 还是本地路径，由调用方上传。
@@ -1420,6 +1439,9 @@ mod tests {
             topic_id: None,
             topic_name: None,
             mission_id: None,
+            season_id: None,
+            season_name: None,
+            no_disturbance: None,
             creation_statement_id: None,
             copyright: Some(1),
             copyright_source: None,
@@ -3185,5 +3207,62 @@ mod template_creation_statement_tests {
         .unwrap();
         assert_eq!(body["mission_id"], 12345);
         assert!(body.get("topic_id").is_none());
+    }
+
+    fn fake_bilibili() -> biliup::bilibili::BiliBili {
+        biliup::bilibili::BiliBili {
+            client: reqwest::Client::new(),
+            login_info: serde_json::from_value(json!({
+                "cookie_info": {"cookies": []},
+                "sso": [],
+                "token_info": {"access_token": "", "expires_in": 0, "mid": 0, "refresh_token": ""},
+                "platform": null
+            }))
+            .unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn build_studio_applies_season_only_when_selected() {
+        let mut upload_config = template();
+        upload_config.season_id = Some(9794946);
+        upload_config.no_disturbance = Some(1);
+        upload_config.extra_fields = Some(
+            r#"{"season_id":123,"no_disturbance":0}"#.into(),
+        );
+        let studio = build_studio(&upload_config, &fake_bilibili(), Vec::new(), &recorder())
+            .await
+            .unwrap();
+        let body = serde_json::to_value(&studio).unwrap();
+        assert_eq!(body["season_id"], 9794946);
+        assert_eq!(body["no_disturbance"], 1);
+        let text = serde_json::to_string(&studio).unwrap();
+        assert_eq!(text.matches("\"season_id\"").count(), 1);
+        assert_eq!(text.matches("\"no_disturbance\"").count(), 1);
+
+        upload_config.no_disturbance = None;
+        let studio = build_studio(&upload_config, &fake_bilibili(), Vec::new(), &recorder())
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_value(&studio).unwrap()["no_disturbance"], 0);
+
+        upload_config.season_id = None;
+        upload_config.no_disturbance = Some(1);
+        let studio = build_studio(&upload_config, &fake_bilibili(), Vec::new(), &recorder())
+            .await
+            .unwrap();
+        let body = serde_json::to_value(&studio).unwrap();
+        assert!(body.get("season_id").is_none());
+        assert!(body.get("no_disturbance").is_none());
+    }
+
+    #[test]
+    fn shared_template_builder_leaves_clips_and_outputs_out_of_season() {
+        let body = template_body(|t| {
+            t.season_id = Some(9794946);
+            t.no_disturbance = Some(1);
+        });
+        assert!(body.get("season_id").is_none());
+        assert!(body.get("no_disturbance").is_none());
     }
 }

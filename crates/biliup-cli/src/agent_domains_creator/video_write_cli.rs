@@ -1791,8 +1791,8 @@ async fn build_merged_studio(
     if cli_studio.tid != 171 || base.tid == 0 {
         base.tid = cli_studio.tid;
     }
-    if cli_studio.tid_v2.is_some() {
-        base.tid_v2 = cli_studio.tid_v2;
+    if cli_studio.human_type2.is_some() {
+        base.human_type2 = cli_studio.human_type2;
     }
     if cli_studio.copyright != 1 {
         base.copyright = cli_studio.copyright;

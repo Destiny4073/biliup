@@ -148,6 +148,15 @@ pub struct TemplateSpec {
     /// 话题对应的活动 ID
     #[serde(default)]
     pub mission_id: Option<u32>,
+    /// 加入合集 ID
+    #[serde(default)]
+    pub season_id: Option<i64>,
+    /// 加入合集名称（仅用于回显）
+    #[serde(default)]
+    pub season_name: Option<String>,
+    /// 此稿件不生成更新推送：1 不生成 / 0 生成；未选择合集时为空
+    #[serde(default)]
+    pub no_disturbance: Option<u8>,
     #[serde(default)]
     pub creation_statement_id: Option<i32>,
     #[serde(default)]

@@ -143,6 +143,12 @@ tid: number;
 	dtime: number;
 	// interactive: number;
 	mission_id?: number | null;
+	/** 加入合集 ID */
+	season_id?: number | null;
+	/** 加入合集名称 */
+	season_name?: string | null;
+	/** 此稿件不生成更新推送：1 是 / 0 否；未选择合集时为空 */
+	no_disturbance?: number | null;
 	dolby: number;
 	hires: number;
 	no_reprint: number;

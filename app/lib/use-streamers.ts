@@ -1,4 +1,4 @@
-import {useMemo} from "react";
+import {useEffect, useMemo, useRef, useState} from "react";
 import useSWR from "swr";
 
 import {
@@ -80,6 +80,65 @@ export function useHumanType2List() {
     isLoading,
     isError: error,
     humanType2List: types,
+  };
+}
+
+export interface SeasonOption {
+  id: number;
+  title: string;
+}
+
+/**
+ * 新版投稿页「加入合集」下拉：按投稿所选账号读取 GET /bili/archive/season/list 的 seasons[].season。
+ * 每次 enabled 从 false 变成 true（打开下拉）都会重新请求；没有账号或读取失败时按空列表展示。
+ */
+export function useSeasonList(query: string | null, enabled: boolean) {
+  const { can } = useMe();
+  const canRead = can("upload.submit");
+  const [seasons, setSeasons] = useState<SeasonOption[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const seq = useRef(0);
+  useEffect(() => {
+    const current = ++seq.current;
+    if (!enabled) {
+      setIsLoading(false);
+      return;
+    }
+    if (!canRead) {
+      setSeasons([]);
+      setIsLoading(false);
+      return;
+    }
+    setSeasons([]);
+    setIsLoading(true);
+    fetcher(query ? `/bili/archive/season/list?${query}` : "/bili/archive/season/list")
+      .then((data: any) => {
+        if (current !== seq.current) return;
+        const list = data?.seasons;
+        const next: SeasonOption[] = Array.isArray(list)
+          ? list.flatMap((entry: any) => {
+              const id = entry?.season?.id;
+              const title = entry?.season?.title;
+              return typeof id === "number" && typeof title === "string"
+                ? [{ id, title }]
+                : [];
+            })
+          : [];
+        setSeasons(next);
+      })
+      .catch(() => {
+        if (current === seq.current) setSeasons([]);
+      })
+      .finally(() => {
+        if (current === seq.current) setIsLoading(false);
+      });
+    return () => {
+      if (seq.current === current) seq.current += 1;
+    };
+  }, [enabled, canRead, query]);
+  return {
+    isLoading,
+    seasons,
   };
 }
 

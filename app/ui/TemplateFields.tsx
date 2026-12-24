@@ -27,6 +27,7 @@ import { BiliType, StudioEntity } from '../lib/api-streamer'
 import { MAX_TAG_CHARS, MAX_TAGS } from '../lib/upload-template'
 import { useBiliUsers, useHumanType2List, useTypeTree } from '../lib/use-streamers'
 import CreationStatementField from './CreationStatementField'
+import SeasonSelectField from './SeasonSelectField'
 import TopicSelectField from './TopicSelectField'
 import styles from './template-fields.module.scss'
 import { errorMessage } from '../lib/use-fleet'
@@ -449,6 +450,12 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
         <Form.Slot label="参与话题">
           <TopicSelectField />
         </Form.Slot>
+        <Form.Slot label="加入合集">
+          <SeasonSelectField />
+        </Form.Slot>
+        {values?.season_id != null ? (
+          <Switch field="no_disturbance" label="此稿件不生成更新推送" />
+        ) : null}
         <Input
           field="cover_path"
           label="视频封面"

@@ -68,6 +68,9 @@ struct TemplateRow {
     topic_id: Option<u32>,
     topic_name: Option<String>,
     mission_id: Option<u32>,
+    season_id: Option<i64>,
+    season_name: Option<String>,
+    no_disturbance: Option<u8>,
     creation_statement_id: Option<i32>,
     copyright: Option<u8>,
     copyright_source: Option<String>,
@@ -104,6 +107,9 @@ impl From<TemplateRow> for Template {
                 topic_id: row.topic_id,
                 topic_name: row.topic_name,
                 mission_id: row.mission_id,
+                season_id: row.season_id,
+                season_name: row.season_name,
+                no_disturbance: row.no_disturbance,
                 creation_statement_id: row.creation_statement_id,
                 copyright: row.copyright,
                 copyright_source: row.copyright_source,
@@ -131,7 +137,7 @@ impl From<TemplateRow> for Template {
     }
 }
 
-const TEMPLATE_COLUMNS: &str = "template_name, title, tid, human_type2, topic_id, topic_name, mission_id, creation_statement_id, copyright, copyright_source, cover_path, \
+const TEMPLATE_COLUMNS: &str = "template_name, title, tid, human_type2, topic_id, topic_name, mission_id, season_id, season_name, no_disturbance, creation_statement_id, copyright, copyright_source, cover_path, \
      description, dynamic, dtime, dolby, hires, charging_pay, no_reprint, is_only_self, uploader, \
      account_mid, tags, credits, up_selection_reply, up_close_reply, up_close_danmu, extra_fields";
 
@@ -147,6 +153,9 @@ fn bind_template<'q>(
         .bind(spec.topic_id)
         .bind(&spec.topic_name)
         .bind(spec.mission_id)
+        .bind(spec.season_id)
+        .bind(&spec.season_name)
+        .bind(spec.no_disturbance)
         .bind(spec.creation_statement_id)
         .bind(spec.copyright)
         .bind(&spec.copyright_source)
@@ -193,7 +202,7 @@ pub async fn insert_template<'e>(
 ) -> AppResult<Template> {
     let sql = format!(
         "INSERT INTO fleet_templates ({TEMPLATE_COLUMNS}, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"
     );
     let row = bind_template(sqlx::query_as(&sql), spec)
         .bind(now)

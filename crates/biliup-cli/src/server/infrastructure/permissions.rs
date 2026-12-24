@@ -327,6 +327,7 @@ pub fn required_permission(method: &Method, route: &str, raw_path: &str) -> Opti
         | "/bili/archive/human/type2/list"
         | "/bili/archive/topic/list"
         | "/bili/archive/topic/search"
+        | "/bili/archive/season/list"
             if get =>
         {
             UploadSubmit

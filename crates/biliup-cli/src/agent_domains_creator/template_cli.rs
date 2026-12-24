@@ -35,9 +35,9 @@ pub struct TemplateFieldsArgs {
     /// 投稿分区 ID
     #[arg(long)]
     pub tid: Option<u16>,
-    /// 新版投稿分区 ID (tid_v2)
+    /// 新版投稿顶层分区 ID (human_type2)
     #[arg(long)]
-    pub tid_v2: Option<u32>,
+    pub human_type2: Option<u32>,
     /// 版权类型：1-自制，2-转载
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=2))]
     pub copyright: Option<u8>,
@@ -364,7 +364,7 @@ pub fn apply_template_to_studio(template: &UploadStreamer, studio: &mut Studio) 
     {
         studio.tid = tid;
     }
-    studio.tid_v2 = studio.tid_v2.or(template.tid_v2);
+    studio.human_type2 = studio.human_type2.or(template.human_type2);
     if studio.copyright == 1
         && let Some(c) = template.copyright
     {
@@ -406,7 +406,14 @@ fn empty_insert_template(name: &str) -> InsertUploadStreamer {
         template_name: name.to_string(),
         title: None,
         tid: Some(171),
-        tid_v2: None,
+        human_type2: None,
+        topic_id: None,
+        topic_name: None,
+        mission_id: None,
+        season_id: None,
+        season_name: None,
+        no_disturbance: None,
+        creation_statement_id: None,
         copyright: Some(1),
         copyright_source: None,
         cover_path: None,
@@ -435,7 +442,14 @@ fn upload_streamer_to_insert(t: &UploadStreamer) -> InsertUploadStreamer {
         template_name: t.template_name.clone(),
         title: t.title.clone(),
         tid: t.tid,
-        tid_v2: t.tid_v2,
+        human_type2: t.human_type2,
+        topic_id: t.topic_id,
+        topic_name: t.topic_name.clone(),
+        mission_id: t.mission_id,
+        season_id: t.season_id,
+        season_name: t.season_name.clone(),
+        no_disturbance: t.no_disturbance,
+        creation_statement_id: t.creation_statement_id,
         copyright: t.copyright,
         copyright_source: t.copyright_source.clone(),
         cover_path: t.cover_path.clone(),
@@ -471,8 +485,8 @@ fn apply_fields_to_insert(
         }
         payload.tid = Some(tid);
     }
-    if let Some(tid_v2) = fields.tid_v2 {
-        payload.tid_v2 = Some(tid_v2);
+    if let Some(human_type2) = fields.human_type2 {
+        payload.human_type2 = Some(human_type2);
     }
     if let Some(copyright) = fields.copyright {
         payload.copyright = Some(copyright);

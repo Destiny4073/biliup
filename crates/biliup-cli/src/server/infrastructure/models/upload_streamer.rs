@@ -23,6 +23,12 @@ pub struct UploadStreamer {
     pub topic_name: Option<String>,
     /// 话题对应的活动 ID
     pub mission_id: Option<u32>,
+    /// 加入合集 ID
+    pub season_id: Option<i64>,
+    /// 加入合集名称（仅用于回显）
+    pub season_name: Option<String>,
+    /// 此稿件不生成更新推送：1 不生成 / 0 生成；未选择合集时为空
+    pub no_disturbance: Option<u8>,
     /// 创作声明：-1 内容无需标注 / 1 含AI生成内容 / 2 含虚构演绎内容 / 3 内容含营销信息 / 4 个人观点，仅供参考；转载时为空
     pub creation_statement_id: Option<i32>,
     /// 版权类型（1-自制，2-转载，3-其他创作声明）
@@ -79,6 +85,9 @@ pub struct InsertUploadStreamer {
     pub topic_id: Option<u32>,
     pub topic_name: Option<String>,
     pub mission_id: Option<u32>,
+    pub season_id: Option<i64>,
+    pub season_name: Option<String>,
+    pub no_disturbance: Option<u8>,
     pub creation_statement_id: Option<i32>,
     pub copyright: Option<u8>,
     pub copyright_source: Option<String>,
