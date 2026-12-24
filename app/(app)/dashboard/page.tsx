@@ -100,10 +100,10 @@ const Dashboard: React.FC = () => {
     return {
       value: item.value,
       label: (
-        <>
-          <Avatar size="extra-small" src={item.face} />
+        <span style={{ display: 'flex', alignItems: 'center' }}>
+          <Avatar size="extra-small" src={item.face} style={{ flexShrink: 0 }} />
           <span style={{ marginLeft: 8 }}>{item.name}</span>
-        </>
+        </span>
       ),
     }
   })

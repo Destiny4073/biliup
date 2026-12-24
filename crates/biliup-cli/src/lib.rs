@@ -374,6 +374,10 @@ fn to_upload_streamer_insert(
                 })
             })
             .transpose()?,
+        schedule_day: streamer.schedule_day,
+        schedule_hour: streamer.schedule_hour,
+        schedule_minute: streamer.schedule_minute,
+        schedule_utc_offset: streamer.schedule_utc_offset,
         dolby: streamer.dolby,
         hires: streamer.hires,
         charging_pay: streamer.charging_pay,
@@ -413,6 +417,10 @@ fn has_upload_config(streamer: &StreamerConfig) -> bool {
         || streamer.credits.is_some()
         || streamer.dynamic.is_some()
         || streamer.dtime.is_some()
+        || streamer.schedule_day.is_some()
+        || streamer.schedule_hour.is_some()
+        || streamer.schedule_minute.is_some()
+        || streamer.schedule_utc_offset.is_some()
         || streamer.dolby.is_some()
         || streamer.hires.is_some()
         || streamer.charging_pay.is_some()
@@ -531,6 +539,10 @@ mod template_creation_config_tests {
             topic_id: Some(1338178),
             topic_name: Some("一起玩原神".into()),
             mission_id: Some(4076381),
+            schedule_day: Some(1),
+            schedule_hour: Some(15),
+            schedule_minute: Some(30),
+            schedule_utc_offset: Some(480),
             tags: Some(vec!["tag".into()]),
             ..Default::default()
         };
@@ -544,6 +556,10 @@ mod template_creation_config_tests {
         assert_eq!(insert.topic_id, Some(1338178));
         assert_eq!(insert.topic_name.as_deref(), Some("一起玩原神"));
         assert_eq!(insert.mission_id, Some(4076381));
+        assert_eq!(insert.schedule_day, Some(1));
+        assert_eq!(insert.schedule_hour, Some(15));
+        assert_eq!(insert.schedule_minute, Some(30));
+        assert_eq!(insert.schedule_utc_offset, Some(480));
     }
 
     #[test]

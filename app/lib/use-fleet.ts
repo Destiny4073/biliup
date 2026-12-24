@@ -240,6 +240,10 @@ export interface FleetTemplate {
   description: string | null
   dynamic: string | null
   dtime: number | null
+  schedule_day: number | null
+  schedule_hour: number | null
+  schedule_minute: number | null
+  schedule_utc_offset: number | null
   dolby: number | null
   hires: number | null
   charging_pay: number | null

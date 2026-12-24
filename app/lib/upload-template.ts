@@ -27,6 +27,13 @@ export function statementLabel(template: {
 /** 新建模板时创作声明相关的表单默认值：默认「内容为转载」 */
 export function templateFormDefaults() {
   return {
+    isDtime: false,
+    isScheduled: false,
+    dtime: null as number | null,
+    schedule_day: 0,
+    schedule_hour: 0,
+    schedule_minute: 0,
+    schedule_utc_offset: 480,
     copyright: 2,
     creation_statement_id: null as number | null,
     no_reprint: 0,
@@ -49,11 +56,25 @@ export function templateToFormValues(data: {
   season_id?: number | null
   season_name?: string | null
   no_disturbance?: number | null | boolean
+  dtime?: number | null
+  schedule_day?: number | null
+  schedule_hour?: number | null
+  schedule_minute?: number | null
+  schedule_utc_offset?: number | null
 }) {
   // 缺少版权类型的旧数据按默认「内容为转载」回显
   const copyright =
     data.copyright === 1 ? 1 : data.copyright === 3 ? 3 : 2
+  const isScheduled = data.schedule_day != null
   return {
+    // 固定定时与延迟发布互斥；旧模板只有 dtime 时回显为延迟发布
+    isScheduled,
+    isDtime: !isScheduled && Boolean(data.dtime),
+    schedule_day: data.schedule_day ?? 0,
+    schedule_hour: data.schedule_hour ?? 0,
+    schedule_minute: data.schedule_minute ?? 0,
+    // 未设置时区偏移的老数据默认按 UTC+8 北京时间
+    schedule_utc_offset: data.schedule_utc_offset ?? 480,
     copyright,
     // 转载由 copyright = 2 表达；其他情况保持原值，空值按内容无需标注处理
     creation_statement_id:
@@ -102,7 +123,20 @@ export function templateFormPayload(values: Record<string, any>) {
   const seasonName = seasonId == null ? null : (values.season_name ?? null)
   // 只有选择了合集才提交「此稿件不生成更新推送」；清除合集后为 null（序列化时省略该键）
   const noDisturbance = seasonId == null ? null : values.no_disturbance ? 1 : 0
+  const scheduled = Boolean(values.isScheduled)
+  const delayed = !scheduled && Boolean(values.isDtime)
+  const clampInt = (raw: unknown, fallback: number, min: number, max: number) => {
+    const value = Number(raw)
+    if (!Number.isFinite(value)) return fallback
+    return Math.min(max, Math.max(min, Math.floor(value)))
+  }
   return {
+    // 定时发布 / 延迟发布互斥；定时优先
+    dtime: delayed ? (values.dtime ?? null) : null,
+    schedule_day: scheduled ? clampInt(values.schedule_day, 0, 0, 13) : null,
+    schedule_hour: scheduled ? clampInt(values.schedule_hour, 0, 0, 23) : null,
+    schedule_minute: scheduled ? clampInt(values.schedule_minute, 0, 0, 55) : null,
+    schedule_utc_offset: scheduled ? clampInt(values.schedule_utc_offset, 480, -720, 840) : null,
     copyright,
     no_reprint: copyright === 1 ? 1 : 0,
     copyright_source: isReprint ? (values.copyright_source ?? '') : '',

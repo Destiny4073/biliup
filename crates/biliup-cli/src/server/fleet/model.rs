@@ -171,6 +171,18 @@ pub struct TemplateSpec {
     pub dynamic: Option<String>,
     #[serde(default)]
     pub dtime: Option<u32>,
+    /// 定时发布：相对场次开播日期的天数偏移（0=当天，1=第2天……13=第14天）
+    #[serde(default)]
+    pub schedule_day: Option<u8>,
+    /// 定时发布：时（0-23）
+    #[serde(default)]
+    pub schedule_hour: Option<u8>,
+    /// 定时发布：分（0-55，5 分钟间隔）
+    #[serde(default)]
+    pub schedule_minute: Option<u8>,
+    /// 定时发布：时区偏移（相对 UTC 的分钟数，例如 UTC+8 = 480）
+    #[serde(default)]
+    pub schedule_utc_offset: Option<i16>,
     #[serde(default)]
     pub dolby: Option<u8>,
     #[serde(default)]

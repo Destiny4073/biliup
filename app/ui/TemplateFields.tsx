@@ -94,33 +94,101 @@ export function extractTidFromFormValue(tidFieldValue: unknown): number {
   return Array.isArray(tidFieldValue) ? Number(tidFieldValue[1]) : Number(tidFieldValue)
 }
 
-/** 把已保存的定时发布延迟 dtime(秒)换算成滚轮的「小时 / 分钟」;没有或不在可选范围内时用默认的 4 小时 0 分 */
-export function delayFromDtime(dtime: unknown): { hours: number; minutes: number } {
+/** 延迟发布的最短时间：5 分钟 */
+const MIN_DELAY_SECONDS = 5 * 60
+/** 延迟发布最多可选 14 天 23 小时 55 分钟（小于 15 天上限） */
+const MAX_DELAY_DAYS = 14
+const MAX_DELAY_TOTAL_HOURS = 24 * 15
+
+/** 把已保存的延迟发布 dtime(秒)换算成滚轮的「天 / 小时 / 分钟」；没有或不在可选范围内时用默认的 5 分钟 */
+export function delayFromDtime(dtime: unknown): { days: number; hours: number; minutes: number } {
   if (typeof dtime === 'number' && Number.isFinite(dtime) && dtime > 0) {
-    const hours = Math.floor(dtime / 3600)
+    const totalHours = Math.floor(dtime / 3600)
     const minutes = Math.floor((dtime % 3600) / 60)
-    if (hours >= 4 && hours < 24 * 15) {
-      return { hours, minutes: Math.floor(minutes / 5) * 5 }
+    if (dtime >= MIN_DELAY_SECONDS && totalHours < MAX_DELAY_TOTAL_HOURS) {
+      return {
+        days: Math.floor(totalHours / 24),
+        hours: totalHours % 24,
+        minutes: Math.floor(minutes / 5) * 5,
+      }
     }
   }
-  return { hours: 4, minutes: 0 }
+  return { days: 0, hours: 0, minutes: 5 }
 }
 
-export function dtimeFromDelay(hours: number, minutes: number): number {
-  return hours * 3600 + minutes * 60
+/** 延迟时间的完整展示，与滚轮列保持同一套写法 */
+function formatDelayDuration(days: number, hours: number, minutes: number): string {
+  const parts: string[] = []
+  if (days > 0) parts.push(`${days}天`)
+  if (hours > 0) parts.push(`${hours}小时`)
+  if (minutes > 0 || parts.length === 0) parts.push(`${minutes}分钟`)
+  return parts.join('')
 }
 
-/** 滚轮改动小时或分钟时立即换算新的 dtime 秒数，无需额外点击内部小「确认」按钮才写入表单 */
+/** 定时发布：相对直播场次开播日期最多选到第 14 天（偏移 0..13） */
+const MAX_SCHEDULE_DAY_OFFSET = 13
+
+/** 定时发布的展示：当天 0时5分 / 第2天 15时30分 */
+function formatScheduleDuration(day: number, hour: number, minute: number): string {
+  const dayText = day === 0 ? '当天' : `第${day + 1}天`
+  return `${dayText} ${hour}时${minute}分`
+}
+
+function boundedInt(value: unknown, min: number, max: number): number {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return min
+  return Math.min(max, Math.max(min, Math.floor(number)))
+}
+
+/** 常用时区/首都时区对应的真实 UTC 偏移（分钟）；缺省用 UTC+08:00，冷门的 UTC+08:45 等不列入 */
+const SCHEDULE_UTC_OFFSET_VALUES = [
+  -600, -540, -480, -420, -360, -300, -240, -180,
+  0,
+  60, 120, 180, 210, 240, 300, 330, 360, 420, 480, 540, 570, 600, 720,
+]
+
+function formatUtcOffset(minutes: number): string {
+  const sign = minutes < 0 ? '-' : '+'
+  const abs = Math.abs(minutes)
+  const hours = Math.floor(abs / 60)
+  const rest = abs % 60
+  return `UTC${sign}${String(hours).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
+}
+
+const SCHEDULE_UTC_OFFSETS = SCHEDULE_UTC_OFFSET_VALUES.map(value => ({
+  value,
+  text: formatUtcOffset(value),
+}))
+
+function normalizeScheduleOffset(value: unknown): number {
+  if (value === null || value === undefined || value === '') return 480
+  const number = Number(value)
+  if (!Number.isFinite(number)) return 480
+  if (SCHEDULE_UTC_OFFSET_VALUES.includes(number)) return number
+  // 兼容曾经保存过的非真实时区（例如 UTC+08:30）：落到最近的真实时区偏移
+  return SCHEDULE_UTC_OFFSET_VALUES.reduce(
+    (best, candidate) =>
+      Math.abs(candidate - number) < Math.abs(best - number) ? candidate : best,
+    480
+  )
+}
+
+export function dtimeFromDelay(days: number, hours: number, minutes: number): number {
+  return days * 86400 + hours * 3600 + minutes * 60
+}
+
+/** 滚轮改动天、小时或分钟时立即换算新的 dtime 秒数，无需额外点击内部小「确认」按钮才写入表单 */
 export function applyDtimeWheelChange(
-  current: { hours: number; minutes: number },
-  patch: { hours?: number; minutes?: number },
-): { hours: number; minutes: number; dtime: number } {
+  current: { days: number; hours: number; minutes: number },
+  patch: { days?: number; hours?: number; minutes?: number },
+): { days: number; hours: number; minutes: number; dtime: number } {
+  const days = patch.days ?? current.days
   const hours = patch.hours ?? current.hours
   const minutes = patch.minutes ?? current.minutes
-  return { hours, minutes, dtime: dtimeFromDelay(hours, minutes) }
+  return { days, hours, minutes, dtime: dtimeFromDelay(days, hours, minutes) }
 }
 
-type TemplateFieldsProps = FormFCChild<StudioEntity & { isDtime: boolean }> & {
+type TemplateFieldsProps = FormFCChild<StudioEntity & { isDtime: boolean; isScheduled: boolean }> & {
   /** 替换「投稿账号」一栏（Fleet 控制面按节点上报的 mid 选账号，而不是本机的凭据文件） */
   accountField?: React.ReactNode
   /** 分区树拉不到时（本机没有 B 站账号）改为直接填分区 ID，值是数字而不是 [父, 子] */
@@ -251,10 +319,10 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
     return {
       value: item.value,
       label: (
-        <>
-          <Avatar size="extra-small" src={item.face} />
+        <span style={{ display: 'flex', alignItems: 'center' }}>
+          <Avatar size="extra-small" src={item.face} style={{ flexShrink: 0 }} />
           <span style={{ marginLeft: 8 }}>{item.name}</span>
-        </>
+        </span>
       ),
     }
   })
@@ -273,34 +341,66 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
     width: 300,
     height: 300,
   }
-  const allowedHoursList = new Array(24 * 15).fill(0).map((_, i) => {
-    return {
-      value: i,
-      text: `${i}小时`,
-      disabled: i < 4 || i >= 24 * 15,
-    }
-  })
-  const allowedMinutesList = new Array(60 / 5).fill(0).map((_, i) => {
-    return {
-      value: i * 5,
-      text: `${i * 5}分钟`,
-    }
-  })
+  const allowedDaysList = new Array(MAX_DELAY_DAYS + 1).fill(0).map((_, i) => ({
+    value: i,
+    text: `${i}天`,
+  }))
+  const allowedHoursList = new Array(24).fill(0).map((_, i) => ({
+    value: i,
+    text: `${i}小时`,
+  }))
   // 滚轮的初始选中值取自表单里已有的 dtime(编辑模板时)。Semi Form 在构造时就把 initValues 放进
   // store,首次渲染即可读到,直接作为 useState 初始值,不必挂载后在 effect 里再 setState 一轮
   const initialDelay = delayFromDtime(formApi.getValue('dtime'))
+  const [selectedDays, setSelectedDays] = useState(() => initialDelay.days)
   const [selectedHours, setSelectedHours] = useState(() => initialDelay.hours)
   const [selectedMinutes, setSelectedMinutes] = useState(() => initialDelay.minutes)
+  // 最少延迟 5 分钟：天和小时都为 0 时，0 分钟不可选
+  const allowedMinutesList = new Array(60 / 5).fill(0).map((_, i) => {
+    const value = i * 5
+    return {
+      value,
+      text: `${value}分钟`,
+      disabled: selectedDays === 0 && selectedHours === 0 && value < 5,
+    }
+  })
+  const allowedScheduleDays = new Array(MAX_SCHEDULE_DAY_OFFSET + 1).fill(0).map((_, i) => ({
+    value: i,
+    text: i === 0 ? '当天' : `第${i + 1}天`,
+  }))
+  const allowedScheduleHours = new Array(24).fill(0).map((_, i) => ({
+    value: i,
+    text: `${i}时`,
+  }))
+  const allowedScheduleMinutes = new Array(60 / 5).fill(0).map((_, i) => ({
+    value: i * 5,
+    text: `${i * 5}分`,
+  }))
+  const [scheduleUtcOffset, setScheduleUtcOffset] = useState(() =>
+    normalizeScheduleOffset(formApi.getValue('schedule_utc_offset'))
+  )
+  const [scheduleDay, setScheduleDay] = useState(() =>
+    boundedInt(formApi.getValue('schedule_day'), 0, MAX_SCHEDULE_DAY_OFFSET)
+  )
+  const [scheduleHour, setScheduleHour] = useState(() =>
+    boundedInt(formApi.getValue('schedule_hour'), 0, 23)
+  )
+  const [scheduleMinute, setScheduleMinute] = useState(() =>
+    boundedInt(formApi.getValue('schedule_minute'), 0, 55)
+  )
+  const daysRef = useRef(selectedDays)
   const hoursRef = useRef(selectedHours)
   const minutesRef = useRef(selectedMinutes)
 
-  const commitWheelDelay = (patch: { hours?: number; minutes?: number }) => {
+  const commitWheelDelay = (patch: { days?: number; hours?: number; minutes?: number }) => {
     const next = applyDtimeWheelChange(
-      { hours: hoursRef.current, minutes: minutesRef.current },
+      { days: daysRef.current, hours: hoursRef.current, minutes: minutesRef.current },
       patch,
     )
+    daysRef.current = next.days
     hoursRef.current = next.hours
     minutesRef.current = next.minutes
+    setSelectedDays(next.days)
     setSelectedHours(next.hours)
     setSelectedMinutes(next.minutes)
     formApi.setValue('dtime', next.dtime)
@@ -383,6 +483,7 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
           emptyContent="暂无新版分区数据"
         />
         <TagInput
+          className={styles.tagInput}
           max={MAX_TAGS}
           maxLength={MAX_TAG_CHARS}
           field="tags"
@@ -495,38 +596,39 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
           ]}
         />
 
-        <div style={{ display: 'flex', alignItems: 'center', color: 'var(--semi-color-tertiary)' }}>
-          <Switch
-            field="isDtime"
-            label={{ text: '定时发布' }}
-            checkedText="｜"
-            uncheckedText="〇"
-            onChange={checked => {
-              // 打开时滚轮已显示一个延迟（默认 4 小时），没点「确认」也按它保存；
-              // 否则 dtime 为空，保存后定时发布被悄悄丢掉，再打开开关也是关的
-              if (checked && !formApi.getValue('dtime')) {
-                formApi.setValue('dtime', dtimeFromDelay(hoursRef.current, minutesRef.current))
-              }
-            }}
-          />
-          <span style={{ paddingLeft: 12, fontSize: 12 }}>
-            (当前+2小时 ≤ 可选时间 ≤
-            当前+15天，转载稿件撞车判定以过审发布时间为准。上传速度不佳的机器请谨慎开启，或设置更大的延迟时间。)
-          </span>
-        </div>
-        {values.isDtime ? (
+        <Switch
+          field="isScheduled"
+          label="定时发布"
+          extraText="以直播场次开播日期为基准；距设定时间不足 5 分钟时改为立即发布"
+          onChange={checked => {
+            if (checked) {
+              // 打开定时自动关闭延迟
+              formApi.setValue('isDtime', false)
+              formApi.setValue('schedule_utc_offset', scheduleUtcOffset)
+              formApi.setValue('schedule_day', scheduleDay)
+              formApi.setValue('schedule_hour', scheduleHour)
+              formApi.setValue('schedule_minute', scheduleMinute)
+            }
+          }}
+        />
+        {values.isScheduled ? (
           <ScrollList
-            style={scrollStyle}
-            header={'延迟时间'}
+            className={styles.wheelScrollList}
+            data-scrollbars="off"
+            style={{ ...scrollStyle, width: 480 }}
+            header={'定时发布时间'}
             footer={
               <Button
                 size="small"
                 type="primary"
                 onClick={() => {
-                  const committed = commitWheelDelay({})
+                  formApi.setValue('schedule_utc_offset', scheduleUtcOffset)
+                  formApi.setValue('schedule_day', scheduleDay)
+                  formApi.setValue('schedule_hour', scheduleHour)
+                  formApi.setValue('schedule_minute', scheduleMinute)
                   Notification.success({
                     title: '保存成功',
-                    content: `延迟时间：${committed.hours}小时${committed.minutes}分钟`,
+                    content: `定时发布：${formatUtcOffset(scheduleUtcOffset)} ${formatScheduleDuration(scheduleDay, scheduleHour, scheduleMinute)}`,
                     duration: 3,
                     position: 'top',
                   })
@@ -539,18 +641,123 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
             <ScrollItem
               mode="wheel"
               cycled={true}
-              list={allowedHoursList}
+              list={SCHEDULE_UTC_OFFSETS}
               type={1}
+              selectedIndex={SCHEDULE_UTC_OFFSETS.findIndex(item => item.value === scheduleUtcOffset)}
+              onSelect={item => {
+                setScheduleUtcOffset(item.value)
+                formApi.setValue('schedule_utc_offset', item.value)
+              }}
+            />
+            <ScrollItem
+              mode="wheel"
+              cycled={true}
+              list={allowedScheduleDays}
+              type={2}
+              selectedIndex={allowedScheduleDays.findIndex(item => item.value === scheduleDay)}
+              onSelect={item => {
+                setScheduleDay(item.value)
+                formApi.setValue('schedule_day', item.value)
+              }}
+            />
+            <ScrollItem
+              mode="wheel"
+              cycled={true}
+              list={allowedScheduleHours}
+              type={3}
+              selectedIndex={allowedScheduleHours.findIndex(item => item.value === scheduleHour)}
+              onSelect={item => {
+                setScheduleHour(item.value)
+                formApi.setValue('schedule_hour', item.value)
+              }}
+            />
+            <ScrollItem
+              mode="wheel"
+              cycled={true}
+              list={allowedScheduleMinutes}
+              type={4}
+              selectedIndex={allowedScheduleMinutes.findIndex(item => item.value === scheduleMinute)}
+              onSelect={item => {
+                setScheduleMinute(item.value)
+                formApi.setValue('schedule_minute', item.value)
+              }}
+            />
+          </ScrollList>
+        ) : null}
+        <Switch
+          field="isDtime"
+          label="延迟发布"
+          extraText="当前+5分钟 ≤ 可选时间 ≤ 当前+15天，转载稿件撞车判定以过审发布时间为准。上传速度不佳的机器请谨慎开启，或设置更大的延迟时间。"
+          onChange={checked => {
+            if (checked) {
+              // 打开延迟自动关闭定时
+              formApi.setValue('isScheduled', false)
+              // 打开时滚轮已显示一个延迟（默认 5 分钟），没点「确认」也按它保存；
+              // 否则 dtime 为空，保存后延迟发布被悄悄丢掉，再打开开关也是关的
+              if (!formApi.getValue('dtime')) {
+                formApi.setValue(
+                  'dtime',
+                  dtimeFromDelay(daysRef.current, hoursRef.current, minutesRef.current),
+                )
+              }
+            }
+          }}
+        />
+        {values.isDtime ? (
+          <ScrollList
+            className={styles.wheelScrollList}
+            data-scrollbars="off"
+            style={scrollStyle}
+            header={'延迟时间'}
+            footer={
+              <Button
+                size="small"
+                type="primary"
+                onClick={() => {
+                  const committed = commitWheelDelay({})
+                  Notification.success({
+                    title: '保存成功',
+                    content: `延迟时间：${formatDelayDuration(committed.days, committed.hours, committed.minutes)}`,
+                    duration: 3,
+                    position: 'top',
+                  })
+                }}
+              >
+                确认
+              </Button>
+            }
+          >
+            <ScrollItem
+              mode="wheel"
+              cycled={true}
+              list={allowedDaysList}
+              type={1}
+              selectedIndex={allowedDaysList.findIndex(item => item.value === selectedDays)}
+              onSelect={item => {
+                const next = commitWheelDelay({ days: item.value })
+                if (next.days === 0 && next.hours === 0 && next.minutes < 5) {
+                  commitWheelDelay({ minutes: 5 })
+                }
+              }}
+            />
+            <ScrollItem
+              mode="wheel"
+              cycled={true}
+              list={allowedHoursList}
+              type={2}
               selectedIndex={allowedHoursList.findIndex(item => item.value === selectedHours)}
               onSelect={item => {
-                commitWheelDelay({ hours: item.value })
+                const next = commitWheelDelay({ hours: item.value })
+                if (next.days === 0 && next.hours === 0 && next.minutes < 5) {
+                  commitWheelDelay({ minutes: 5 })
+                }
               }}
             />
             <ScrollItem
               mode="wheel"
               cycled={true}
               list={allowedMinutesList}
-              type={2}
+              type={3}
               selectedIndex={allowedMinutesList.findIndex(item => item.value === selectedMinutes)}
               onSelect={item => {
                 commitWheelDelay({ minutes: item.value })

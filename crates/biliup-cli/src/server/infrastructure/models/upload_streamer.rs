@@ -41,8 +41,16 @@ pub struct UploadStreamer {
     pub description: Option<String>,
     /// 动态内容
     pub dynamic: Option<String>,
-    /// 定时发布时间
+    /// 延迟发布时间（秒）或绝对 Unix 时间戳
     pub dtime: Option<u32>,
+    /// 定时发布：相对场次开播日期的天数偏移（0=当天，1=第2天……13=第14天）
+    pub schedule_day: Option<u8>,
+    /// 定时发布：时（0-23）
+    pub schedule_hour: Option<u8>,
+    /// 定时发布：分（0-55，5 分钟间隔）
+    pub schedule_minute: Option<u8>,
+    /// 定时发布：时区偏移（相对 UTC 的分钟数，例如 UTC+8 = 480）
+    pub schedule_utc_offset: Option<i16>,
     /// 杜比音效
     pub dolby: Option<u8>,
     /// Hi-Res音质
@@ -95,6 +103,10 @@ pub struct InsertUploadStreamer {
     pub description: Option<String>,
     pub dynamic: Option<String>,
     pub dtime: Option<u32>,
+    pub schedule_day: Option<u8>,
+    pub schedule_hour: Option<u8>,
+    pub schedule_minute: Option<u8>,
+    pub schedule_utc_offset: Option<i16>,
     pub dolby: Option<u8>,
     pub hires: Option<u8>,
     pub charging_pay: Option<u8>,

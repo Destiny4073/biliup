@@ -23,6 +23,7 @@ use biliup::uploader::line::{Line, Probe, StreamParcel, UploadObserver, Uploaded
 use biliup::uploader::util::SubmitOption;
 use biliup::uploader::{VideoFile, line};
 use bytes::Bytes;
+use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use error_stack::{Report, ResultExt};
 use futures::Stream;
 use futures::StreamExt;
@@ -900,6 +901,14 @@ pub async fn submit_to_bilibili(
     if let Some(task) = TaskObservation::current() {
         task.submitting().await;
     }
+    // 文件上传完、真正发投稿请求前再判断一次：不足 5 分钟就改为立即发布
+    let dtime = strip_imminent_schedule(studio.dtime, now_unix());
+    let adjusted = (dtime != studio.dtime).then(|| {
+        let mut copy = studio.clone();
+        copy.dtime = dtime;
+        copy
+    });
+    let studio = adjusted.as_ref().unwrap_or(studio);
 
     let submit_option = parse_submit_option(submit_api);
 
@@ -1038,10 +1047,21 @@ pub(crate) fn resolve_source(copyright_source: Option<&str>, fallback_url: &str)
     }
 }
 
+/// B 站定时发布只精确到分钟：秒不为 00 时直接补到下一分钟（不是四舍五入）。
+pub(crate) fn ceil_publish_ts(ts: u64) -> u64 {
+    let rem = ts % 60;
+    if rem == 0 {
+        ts
+    } else {
+        ts.saturating_add(60 - rem)
+    }
+}
+
 /// 把配置里的 `dtime` 转成 B 站要求的 10 位 Unix 时间戳。
 ///
 /// Web UI / Python 版存的是**延迟秒数**（提交后再等这么久公开），B 站接口要的是绝对时间。
 /// 已经是 Unix 时间戳（≥ 1_000_000_000）的值原样透传，避免 CLI `--dtime` 被加两次。
+/// 最终时间统一把非 00 秒向上补到下一分钟。
 pub(crate) fn scheduled_publish_ts(dtime: Option<u32>, now_unix: u64) -> Option<u32> {
     let value = dtime?;
     const UNIX_TS_FLOOR: u32 = 1_000_000_000; // 2001-09-09
@@ -1050,7 +1070,57 @@ pub(crate) fn scheduled_publish_ts(dtime: Option<u32>, now_unix: u64) -> Option<
     } else {
         now_unix.saturating_add(value as u64)
     };
-    u32::try_from(ts).ok()
+    u32::try_from(ceil_publish_ts(ts)).ok()
+}
+
+/// 定时发布默认时区：UTC+8（北京时间），偏移按分钟存。
+const DEFAULT_SCHEDULE_UTC_OFFSET: i16 = 8 * 60;
+const MIN_SCHEDULE_UTC_OFFSET: i16 = -12 * 60;
+const MAX_SCHEDULE_UTC_OFFSET: i16 = 14 * 60;
+
+/// 固定定时发布：以直播场次开播时间在所选时区的日期为基准，加上天数偏移和时分。
+fn fixed_schedule_ts(
+    upload_config: &UploadStreamer,
+    session_start: DateTime<Utc>,
+) -> Option<u32> {
+    let day = upload_config.schedule_day?;
+    let hour = upload_config.schedule_hour.unwrap_or(0);
+    let minute = upload_config.schedule_minute.unwrap_or(0);
+    let offset_minutes = upload_config
+        .schedule_utc_offset
+        .unwrap_or(DEFAULT_SCHEDULE_UTC_OFFSET);
+    if day > 13
+        || hour > 23
+        || minute > 59
+        || !(MIN_SCHEDULE_UTC_OFFSET..=MAX_SCHEDULE_UTC_OFFSET).contains(&offset_minutes)
+    {
+        return None;
+    }
+    let offset = FixedOffset::east_opt(i32::from(offset_minutes) * 60)?;
+    let base = session_start.with_timezone(&offset).date_naive();
+    let date = base + chrono::Duration::days(i64::from(day));
+    let naive = date.and_hms_opt(u32::from(hour), u32::from(minute), 0)?;
+    let local = offset.from_local_datetime(&naive).single()?;
+    u32::try_from(local.timestamp()).ok()
+}
+
+/// 模板最终交给 B 站的定时时间：
+/// - 配了固定定时（schedule_day/hour/minute）时按场次开播日期计算；
+/// - 否则沿用旧的 `dtime`（延迟秒数或已经是 Unix 时间戳）。
+pub(crate) fn template_publish_ts(
+    upload_config: &UploadStreamer,
+    session_start: DateTime<Utc>,
+    now_unix: u64,
+) -> Option<u32> {
+    if let Some(ts) = fixed_schedule_ts(upload_config, session_start) {
+        return Some(u32::try_from(ceil_publish_ts(ts as u64)).ok()?);
+    }
+    scheduled_publish_ts(upload_config.dtime, now_unix)
+}
+
+/// 确认发送投稿请求前：距设定时间不足 5 分钟（包括已经过了设定时间）时移除定时。
+pub(crate) fn strip_imminent_schedule(dtime: Option<u32>, now_unix: u64) -> Option<u32> {
+    dtime.filter(|at| u64::from(*at) >= now_unix.saturating_add(5 * 60))
 }
 
 fn now_unix() -> u64 {
@@ -1297,7 +1367,11 @@ pub(crate) fn studio_from_template(
 
     let mut studio = Studio::builder()
         .desc(desc)
-        .maybe_dtime(scheduled_publish_ts(upload_config.dtime, now_unix()))
+        .maybe_dtime(template_publish_ts(
+            upload_config,
+            recorder.streamer_info.date,
+            now_unix(),
+        ))
         .copyright(copyright)
         .cover(upload_config.cover_path.clone().unwrap_or_default())
         .dynamic(upload_config.dynamic.clone().unwrap_or_default())
@@ -1449,6 +1523,10 @@ mod tests {
             description: None,
             dynamic: None,
             dtime: None,
+            schedule_day: None,
+            schedule_hour: None,
+            schedule_minute: None,
+            schedule_utc_offset: None,
             dolby: None,
             hires: None,
             charging_pay: None,
@@ -2023,25 +2101,99 @@ mosaic_config: Some(value),
     }
 
     #[test]
-    fn scheduled_publish_ts_adds_delay_seconds() {
-        // UI 选 4 小时后公开：存 14400，投稿时应写成 now+14400
+    fn scheduled_publish_ts_adds_delay_seconds_and_rounds_up_seconds() {
+        // UI 选 4 小时后公开：存 14400，投稿时应写成 now+14400；原时间带 20 秒则补到下一分钟
         assert_eq!(
             scheduled_publish_ts(Some(4 * 3600), 1_700_000_000),
-            Some(1_700_000_000 + 4 * 3600)
+            Some(1_700_000_000 + 4 * 3600 + 40)
         );
     }
 
     #[test]
-    fn scheduled_publish_ts_passes_through_unix_timestamp() {
+    fn scheduled_publish_ts_passes_through_minute_aligned_unix_timestamp() {
         assert_eq!(
-            scheduled_publish_ts(Some(1_700_014_400), 1_700_000_000),
-            Some(1_700_014_400)
+            scheduled_publish_ts(Some(1_700_014_440), 1_700_000_000),
+            Some(1_700_014_440)
+        );
+    }
+
+    #[test]
+    fn scheduled_publish_ts_rounds_nonzero_unix_seconds_up_to_next_minute() {
+        // 1:13:01 直接补到 1:14:00，不是四舍五入
+        assert_eq!(
+            scheduled_publish_ts(Some(1_700_000_581), 0),
+            Some(1_700_000_640)
         );
     }
 
     #[test]
     fn scheduled_publish_ts_none_stays_none() {
         assert_eq!(scheduled_publish_ts(None, 1_700_000_000), None);
+    }
+
+    #[test]
+    fn fixed_schedule_uses_session_start_date() {
+        use chrono::TimeZone;
+        let mut upload_config: UploadStreamer = serde_json::from_value(serde_json::json!({
+            "id": 3,
+            "template_name": "羊",
+            "title": "羊",
+            "tid": 21,
+            "copyright": 1,
+            "description": "",
+            "tags": ["直播回放"]
+        }))
+        .unwrap();
+        upload_config.dtime = None;
+        upload_config.schedule_day = Some(0);
+        upload_config.schedule_hour = Some(15);
+        upload_config.schedule_minute = Some(30);
+        // 北京时间 12月18日 02:00 开播 = UTC 12月17日 18:00；默认 UTC+8 日期基准仍是 12月18日
+        let start = Utc.with_ymd_and_hms(2026, 12, 17, 18, 0, 0).unwrap();
+        // 当天 15:30 北京时间 = 07:30 UTC
+        let expected = Utc.with_ymd_and_hms(2026, 12, 18, 7, 30, 0).unwrap().timestamp() as u32;
+        assert_eq!(
+            template_publish_ts(&upload_config, start, 1_800_000_000),
+            Some(expected)
+        );
+
+        upload_config.schedule_day = Some(1);
+        upload_config.schedule_hour = Some(2);
+        upload_config.schedule_minute = Some(0);
+        let expected = Utc.with_ymd_and_hms(2026, 12, 18, 18, 0, 0).unwrap().timestamp() as u32;
+        assert_eq!(
+            template_publish_ts(&upload_config, start, 1_800_000_000),
+            Some(expected)
+        );
+
+        // 切换为 UTC-5：当地日期变成 12月17日，当天 12:00 = 17:00 UTC
+        upload_config.schedule_utc_offset = Some(-5 * 60);
+        upload_config.schedule_day = Some(0);
+        upload_config.schedule_hour = Some(12);
+        upload_config.schedule_minute = Some(0);
+        let expected = Utc.with_ymd_and_hms(2026, 12, 17, 17, 0, 0).unwrap().timestamp() as u32;
+        assert_eq!(
+            template_publish_ts(&upload_config, start, 1_800_000_000),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn schedule_is_removed_when_under_five_minutes_away() {
+        let now = 1_800_000_000_u64;
+        assert_eq!(
+            strip_imminent_schedule(Some((now + 300) as u32), now),
+            Some((now + 300) as u32)
+        );
+        assert_eq!(
+            strip_imminent_schedule(Some((now + 299) as u32), now),
+            None
+        );
+        assert_eq!(
+            strip_imminent_schedule(Some((now - 1) as u32), now),
+            None
+        );
+        assert_eq!(strip_imminent_schedule(None, now), None);
     }
 
     #[test]

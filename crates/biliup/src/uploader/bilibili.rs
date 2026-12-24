@@ -18,7 +18,7 @@ use std::str::FromStr;
 use std::time::Duration;
 use tracing::info;
 
-#[derive(Serialize, Deserialize, Debug, Builder)]
+#[derive(Serialize, Deserialize, Debug, Clone, Builder)]
 #[cfg_attr(feature = "cli", derive(clap::Args))]
 pub struct Studio {
     /// 投稿类型：1-自制、2-转载、3-其他创作声明（具体声明由 creation_statement 表达）
@@ -110,7 +110,7 @@ pub struct Studio {
     #[cfg_attr(feature = "cli", clap(skip))]
     pub videos: Vec<Video>,
 
-    /// 延时发布时间，距离提交大于4小时，格式为10位时间戳
+    /// 延时发布时间，距离提交大于 5 分钟，格式为10位时间戳
     #[cfg_attr(feature = "cli", clap(long))]
     pub dtime: Option<u32>,
 
@@ -377,7 +377,7 @@ impl Archive {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct Subtitle {
     open: i8,
     lan: String,
@@ -1208,7 +1208,7 @@ impl BiliBili {
 
     /// 修改定时稿件的发布时间，其余投稿信息保持不变
     ///
-    /// 仅适用于已定时、尚未发布的稿件；`dtime` 为10位时间戳，须距离提交大于4小时
+    /// 仅适用于已定时、尚未发布的稿件；`dtime` 为10位时间戳，须距离提交大于 5 分钟
     pub async fn reschedule(
         &self,
         vid: &Vid,
@@ -1247,7 +1247,7 @@ impl BiliBili {
 }
 
 /// 定时发布时间距离提交的最小间隔
-pub const MIN_SCHEDULE_AHEAD: Duration = Duration::from_secs(4 * 60 * 60);
+pub const MIN_SCHEDULE_AHEAD: Duration = Duration::from_secs(5 * 60);
 
 fn video_data_query(access_key: &str, vid: &Vid) -> [(&'static str, String); 2] {
     let vid_param = match vid {

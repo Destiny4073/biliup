@@ -238,7 +238,7 @@ pub enum DraftAction {
         /// 草稿名称
         name: String,
     },
-    /// 创建或覆盖本地草稿（含 --dtime 距今 >4 小时校验）
+    /// 创建或覆盖本地草稿（含 --dtime 距今 >5 分钟校验）
     Save {
         /// 草稿名称
         name: String,
@@ -1411,12 +1411,12 @@ pub fn load_draft(config_dir: &Path, name: &str) -> AppResult<VideoDraft> {
         .map_err(|e| Report::new(AppError::Custom(format!("解析草稿 {} 失败: {e}", path.display()))))
 }
 
-/// 校验定时投稿时间戳（必须距今 > 4 小时）。
+/// 校验定时投稿时间戳（必须距今 > 5 分钟）。
 pub fn validate_dtime_ahead(dtime: u32, now_secs: u64) -> AppResult<()> {
     let min_allowed = now_secs.saturating_add(MIN_SCHEDULE_AHEAD.as_secs());
     if u64::from(dtime) <= min_allowed {
         bail!(AppError::Custom(format!(
-            "[INVALID_ARGUMENT] 定时发布时间 dtime={dtime} 必须晚于当前时间至少 4 小时（须大于 {min_allowed}）"
+            "[INVALID_ARGUMENT] 定时发布时间 dtime={dtime} 必须晚于当前时间至少 5 分钟（须大于 {min_allowed}）"
         )));
     }
     Ok(())
@@ -2251,12 +2251,12 @@ mod tests {
         assert!(!report.valid);
         assert!(report.errors.len() >= 2);
 
-        // 4. Scheduled dtime within 4 hours fails
+        // 4. Scheduled dtime within 5 minutes fails
         let mut studio = make_studio("定时测试", 171, "测试");
-        studio.dtime = Some(1_700_000_000 + 3600);
+        studio.dtime = Some(1_700_000_000 + 60);
         let report = precheck_studio(&studio, std::slice::from_ref(&video), 1_700_000_000, None, None);
         assert!(!report.valid);
-        assert!(report.errors.iter().any(|e| e.contains("4 小时")));
+        assert!(report.errors.iter().any(|e| e.contains("5 分钟")));
 
         // 5. Duplicate submission detected via UploadLedger
         let fps = compute_file_fingerprints(std::slice::from_ref(&video)).unwrap();

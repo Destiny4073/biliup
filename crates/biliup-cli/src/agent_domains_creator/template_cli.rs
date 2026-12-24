@@ -56,6 +56,18 @@ pub struct TemplateFieldsArgs {
     /// 延时发布秒数或时间戳
     #[arg(long)]
     pub dtime: Option<u32>,
+    /// 固定定时发布：相对场次开播日期的天数偏移（0=当天，1=第2天……13=第14天）
+    #[arg(long)]
+    pub schedule_day: Option<u8>,
+    /// 固定定时发布：时（0-23）
+    #[arg(long)]
+    pub schedule_hour: Option<u8>,
+    /// 固定定时发布：分（0-55，5 分钟间隔）
+    #[arg(long)]
+    pub schedule_minute: Option<u8>,
+    /// 固定定时发布：时区偏移（相对 UTC 的分钟数，UTC+8 = 480）
+    #[arg(long)]
+    pub schedule_utc_offset: Option<i16>,
     /// 逗号分隔标签列表（最多 12 个）
     #[arg(long)]
     pub tag: Option<String>,
@@ -420,6 +432,10 @@ fn empty_insert_template(name: &str) -> InsertUploadStreamer {
         description: None,
         dynamic: None,
         dtime: None,
+        schedule_day: None,
+        schedule_hour: None,
+        schedule_minute: None,
+        schedule_utc_offset: None,
         dolby: None,
         hires: None,
         charging_pay: None,
@@ -456,6 +472,10 @@ fn upload_streamer_to_insert(t: &UploadStreamer) -> InsertUploadStreamer {
         description: t.description.clone(),
         dynamic: t.dynamic.clone(),
         dtime: t.dtime,
+        schedule_day: t.schedule_day,
+        schedule_hour: t.schedule_hour,
+        schedule_minute: t.schedule_minute,
+        schedule_utc_offset: t.schedule_utc_offset,
         dolby: t.dolby,
         hires: t.hires,
         charging_pay: t.charging_pay,
@@ -505,6 +525,18 @@ fn apply_fields_to_insert(
     }
     if let Some(dtime) = fields.dtime {
         payload.dtime = Some(dtime);
+    }
+    if let Some(schedule_day) = fields.schedule_day {
+        payload.schedule_day = Some(schedule_day);
+    }
+    if let Some(schedule_hour) = fields.schedule_hour {
+        payload.schedule_hour = Some(schedule_hour);
+    }
+    if let Some(schedule_minute) = fields.schedule_minute {
+        payload.schedule_minute = Some(schedule_minute);
+    }
+    if let Some(schedule_utc_offset) = fields.schedule_utc_offset {
+        payload.schedule_utc_offset = Some(schedule_utc_offset);
     }
     if let Some(ref tag_str) = fields.tag {
         let tags: Vec<String> = tag_str

@@ -122,9 +122,11 @@ test('deleteTemplateSafely catches 409 conflict plain-text and JSON errors witho
 })
 
 test('delayFromDtime and applyDtimeWheelChange commit wheel edits immediately without inner confirm click', () => {
-  assert.deepEqual(delayFromDtime(undefined), { hours: 4, minutes: 0 })
-  assert.deepEqual(delayFromDtime(5 * 3600 + 27 * 60), { hours: 5, minutes: 25 })
-  assert.equal(dtimeFromDelay(6, 30), 23400)
+  assert.deepEqual(delayFromDtime(undefined), { days: 0, hours: 0, minutes: 5 })
+  assert.deepEqual(delayFromDtime(5 * 3600 + 27 * 60), { days: 0, hours: 5, minutes: 25 })
+  assert.deepEqual(delayFromDtime(26 * 3600 + 12 * 60), { days: 1, hours: 2, minutes: 10 })
+  assert.equal(dtimeFromDelay(0, 6, 30), 23400)
+  assert.equal(dtimeFromDelay(1, 2, 0), 86400 + 7200)
 
   let state = delayFromDtime(undefined)
   const formValues = {}
@@ -135,7 +137,7 @@ test('delayFromDtime and applyDtimeWheelChange commit wheel edits immediately wi
   // User scrolls hours to 8, then minutes to 45 without clicking mini confirm
   state = applyDtimeWheelChange(state, { hours: 8 })
   setValue('dtime', state.dtime)
-  assert.equal(formValues.dtime, 8 * 3600)
+  assert.equal(formValues.dtime, 8 * 3600 + 5 * 60)
 
   state = applyDtimeWheelChange(state, { minutes: 45 })
   setValue('dtime', state.dtime)

@@ -52,7 +52,7 @@ pub struct ArchiveEdit {
     /// 充电，0 关闭，1 开启
     #[cfg_attr(feature = "cli", arg(long, value_parser = clap::value_parser!(u8).range(0..=1)))]
     pub charging_pay: Option<u8>,
-    /// 修改已定时稿件的发布时间，须晚于现在 4 小时，使用秒级时间戳
+    /// 修改已定时稿件的发布时间，须晚于现在 5 分钟，使用秒级时间戳
     #[cfg_attr(feature = "cli", arg(long))]
     pub dtime: Option<u32>,
 }
@@ -93,7 +93,7 @@ impl ArchiveEdit {
         if let Some(dtime) = self.dtime {
             if u64::from(dtime) <= now + MIN_SCHEDULE_AHEAD.as_secs() {
                 return Err(Kind::Custom(format!(
-                    "发布时间 {} 须晚于现在 4 小时",
+                    "发布时间 {} 须晚于现在 5 分钟",
                     format_timestamp(dtime.into())
                 )));
             }
@@ -224,13 +224,13 @@ mod tests {
             dtime: Some(dtime),
             ..Default::default()
         };
-        assert!(apply(patch(now + 20_000), original()).is_err());
+        assert!(apply(patch(now + 300), original()).is_err());
         let mut view = original();
         view["archive"]["dtime"] = json!(now + 40_000);
-        assert!(apply(patch(now + 14_400), view.clone()).is_err());
-        let edited = apply(patch(now + 14_401), view).unwrap();
+        assert!(apply(patch(now + 300), view.clone()).is_err());
+        let edited = apply(patch(now + 301), view).unwrap();
         assert_eq!(edited["title"], "新标题");
-        assert_eq!(edited["dtime"], now + 14_401);
+        assert_eq!(edited["dtime"], now + 301);
     }
 
     #[test]

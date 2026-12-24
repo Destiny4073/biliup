@@ -847,7 +847,7 @@ mod tests {
             ),
             (
                 10,
-                "93ac965a5fac767330e7f697ffcc36266c23ba64ec50b131bfd9677da740074a04c2dc535068854546de9cfdf9cf5b2f",
+                "98e30f6b5219690c3ed906194c445d046ba715990a013884598b2a70b7bd1ea72252dd919c997fe169e6a55724036d6c",
             ),
         ];
         let embedded: Vec<(i64, String)> = FLEET_MIGRATOR

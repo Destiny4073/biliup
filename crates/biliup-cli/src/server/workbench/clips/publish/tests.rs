@@ -21,6 +21,10 @@ pub(crate) fn template() -> UploadStreamer {
         description: Some("{streamer} 的直播：{url}".into()),
         dynamic: None,
         dtime: None,
+        schedule_day: None,
+        schedule_hour: None,
+        schedule_minute: None,
+        schedule_utc_offset: None,
         dolby: None,
         hires: None,
         charging_pay: None,
@@ -198,13 +202,13 @@ fn overrides_replace_template_fields() {
     assert_eq!(r.desc, "来自 https://live.bilibili.com/123");
     assert_eq!(r.tags, vec!["游戏"]);
     assert_eq!(r.tid, Some(17));
-    assert_eq!(r.dtime, Some(1_900_000_000));
+    assert_eq!(r.dtime, Some(1_900_000_020));
     let studio = a.studio(vec![]);
     assert_eq!(studio.title, "名场面（主播%d）");
     assert_eq!(studio.desc, "来自 https://live.bilibili.com/123");
     assert_eq!(studio.tag, "游戏");
     assert_eq!(studio.tid, 17);
-    assert_eq!(studio.dtime, Some(1_900_000_000));
+    assert_eq!(studio.dtime, Some(1_900_000_020));
 
     // 模板里有定时，工作台选「立即发布」
     let mut t = template();

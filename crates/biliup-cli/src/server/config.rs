@@ -545,6 +545,22 @@ pub struct StreamerConfig {
     #[serde(default)]
     pub dtime: Option<u64>,
 
+    /// 定时发布：相对场次开播日期的天数偏移（0=当天，1=第2天……13=第14天）
+    #[serde(default)]
+    pub schedule_day: Option<u8>,
+
+    /// 定时发布：时（0-23）
+    #[serde(default)]
+    pub schedule_hour: Option<u8>,
+
+    /// 定时发布：分（0-55，5 分钟间隔）
+    #[serde(default)]
+    pub schedule_minute: Option<u8>,
+
+    /// 定时发布：时区偏移（相对 UTC 的分钟数，例如 UTC+8 = 480）
+    #[serde(default)]
+    pub schedule_utc_offset: Option<i16>,
+
     #[serde(default)]
     pub dolby: Option<u8>,
 
@@ -1292,7 +1308,7 @@ streamers:
     }
 #[test]
     fn streamer_config_round_trips_creation_statement_id() {
-        let raw = r#"{"url":["https://example.com"],"tid":95,"human_type2":1001,"creation_statement_id":1,"topic_id":1338178,"topic_name":"一起玩原神","mission_id":4076381,"tags":["a"]}"#;
+        let raw = r#"{"url":["https://example.com"],"tid":95,"human_type2":1001,"creation_statement_id":1,"topic_id":1338178,"topic_name":"一起玩原神","mission_id":4076381,"schedule_day":1,"schedule_hour":15,"schedule_minute":30,"schedule_utc_offset":480,"tags":["a"]}"#;
         let cfg: StreamerConfig = serde_json::from_str(raw).unwrap();
         assert_eq!(cfg.tid, Some(95));
         assert_eq!(cfg.human_type2, Some(1001));
@@ -1300,12 +1316,20 @@ streamers:
         assert_eq!(cfg.topic_id, Some(1338178));
         assert_eq!(cfg.topic_name.as_deref(), Some("一起玩原神"));
         assert_eq!(cfg.mission_id, Some(4076381));
+        assert_eq!(cfg.schedule_day, Some(1));
+        assert_eq!(cfg.schedule_hour, Some(15));
+        assert_eq!(cfg.schedule_minute, Some(30));
+        assert_eq!(cfg.schedule_utc_offset, Some(480));
         let back = serde_json::to_value(&cfg).unwrap();
         assert_eq!(back["human_type2"], 1001);
         assert_eq!(back["creation_statement_id"], 1);
         assert_eq!(back["topic_id"], 1338178);
         assert_eq!(back["topic_name"], "一起玩原神");
         assert_eq!(back["mission_id"], 4076381);
+        assert_eq!(back["schedule_day"], 1);
+        assert_eq!(back["schedule_hour"], 15);
+        assert_eq!(back["schedule_minute"], 30);
+        assert_eq!(back["schedule_utc_offset"], 480);
         let legacy: StreamerConfig =
             serde_json::from_str(r#"{"url":["https://example.com"],"tid":171}"#).unwrap();
         assert!(legacy.human_type2.is_none());
@@ -1313,5 +1337,9 @@ streamers:
         assert!(legacy.topic_id.is_none());
         assert!(legacy.topic_name.is_none());
         assert!(legacy.mission_id.is_none());
+        assert!(legacy.schedule_day.is_none());
+        assert!(legacy.schedule_hour.is_none());
+        assert!(legacy.schedule_minute.is_none());
+        assert!(legacy.schedule_utc_offset.is_none());
     }
 }

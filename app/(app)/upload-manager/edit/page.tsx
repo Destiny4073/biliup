@@ -129,7 +129,6 @@ const Edit = () => {
       .concat(flagOn(data.up_selection_reply) ? ['up_selection_reply'] : []),
     charging_pay: data.charging_pay === 1,
     is_only_self: data.is_only_self === 1,
-    isDtime: Boolean(data.dtime),
   }
 
   const handleSave = async () => {
@@ -159,7 +158,6 @@ const Edit = () => {
         up_close_danmu: interaction.includes('up_close_danmu') ? 1 : 0,
         charging_pay: values.charging_pay ? 1 : 0,
         is_only_self: values.is_only_self ? 1 : 0,
-        dtime: values.isDtime ? values.dtime : null,
         credits: values.credits ?? null,
         uploader: values.uploader ?? null,
         extra_fields: values.extra_fields ?? '',

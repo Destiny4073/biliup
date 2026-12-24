@@ -141,6 +141,14 @@ tid: number;
 	dynamic: string;
 	tags: string[];
 	dtime: number;
+	/** 定时发布：相对场次开播日期的天数偏移（0=当天，1=第2天……13=第14天） */
+	schedule_day?: number | null;
+	/** 定时发布：时（0-23） */
+	schedule_hour?: number | null;
+	/** 定时发布：分（0-55，5 分钟间隔） */
+	schedule_minute?: number | null;
+	/** 定时发布：时区偏移（相对 UTC 的分钟数，UTC+8 = 480） */
+	schedule_utc_offset?: number | null;
 	// interactive: number;
 	mission_id?: number | null;
 	/** 加入合集 ID */

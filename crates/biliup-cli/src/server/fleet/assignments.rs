@@ -78,6 +78,10 @@ struct TemplateRow {
     description: Option<String>,
     dynamic: Option<String>,
     dtime: Option<u32>,
+    schedule_day: Option<u8>,
+    schedule_hour: Option<u8>,
+    schedule_minute: Option<u8>,
+    schedule_utc_offset: Option<i16>,
     dolby: Option<u8>,
     hires: Option<u8>,
     charging_pay: Option<u8>,
@@ -117,6 +121,10 @@ impl From<TemplateRow> for Template {
                 description: row.description,
                 dynamic: row.dynamic,
                 dtime: row.dtime,
+                schedule_day: row.schedule_day,
+                schedule_hour: row.schedule_hour,
+                schedule_minute: row.schedule_minute,
+                schedule_utc_offset: row.schedule_utc_offset,
                 dolby: row.dolby,
                 hires: row.hires,
                 charging_pay: row.charging_pay,
@@ -138,7 +146,7 @@ impl From<TemplateRow> for Template {
 }
 
 const TEMPLATE_COLUMNS: &str = "template_name, title, tid, human_type2, topic_id, topic_name, mission_id, season_id, season_name, no_disturbance, creation_statement_id, copyright, copyright_source, cover_path, \
-     description, dynamic, dtime, dolby, hires, charging_pay, no_reprint, is_only_self, uploader, \
+     description, dynamic, dtime, schedule_day, schedule_hour, schedule_minute, schedule_utc_offset, dolby, hires, charging_pay, no_reprint, is_only_self, uploader, \
      account_mid, tags, credits, up_selection_reply, up_close_reply, up_close_danmu, extra_fields";
 
 fn bind_template<'q>(
@@ -163,6 +171,10 @@ fn bind_template<'q>(
         .bind(&spec.description)
         .bind(&spec.dynamic)
         .bind(spec.dtime)
+        .bind(spec.schedule_day)
+        .bind(spec.schedule_hour)
+        .bind(spec.schedule_minute)
+        .bind(spec.schedule_utc_offset)
         .bind(spec.dolby)
         .bind(spec.hires)
         .bind(spec.charging_pay)
@@ -202,7 +214,7 @@ pub async fn insert_template<'e>(
 ) -> AppResult<Template> {
     let sql = format!(
         "INSERT INTO fleet_templates ({TEMPLATE_COLUMNS}, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"
     );
     let row = bind_template(sqlx::query_as(&sql), spec)
         .bind(now)

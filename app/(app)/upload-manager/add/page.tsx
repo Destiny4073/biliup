@@ -48,7 +48,6 @@ export default function Add() {
         up_close_danmu: values.interaction?.includes('up_close_danmu') ? 1 : 0,
         charging_pay: values.charging_pay ? 1 : 0,
         is_only_self: values.is_only_self ? 1 : 0,
-        dtime: values.isDtime ? values?.dtime : null,
         credits: values.credits,
         uploader: values.uploader,
         extra_fields: values.extra_fields ?? '',

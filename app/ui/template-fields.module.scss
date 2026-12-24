@@ -1,3 +1,12 @@
+.tagInput :global(.semi-tagInput-wrapper) {
+  padding-left: 4px;
+}
+
+/* 空输入框时 Semi 会把 input 的左内边距清零，这里补回 8px，使文字从 4 + 8 = 12px 开始，与其他输入框对齐；用标签卡片本身仍保持 4px 起点 */
+.tagInput :global(.semi-tagInput-wrapper-inputMirror:first-child) + :global(.semi-input-wrapper) input {
+  padding-left: 8px;
+}
+
 .topicTag {
   max-width: 100%;
 }
@@ -13,4 +22,10 @@
 .topicTagIcon {
   flex-shrink: 0;
   color: #000;
+}
+
+.wheelScrollList :global(.semi-scrolllist-list-outer) {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding-right: 0;
 }

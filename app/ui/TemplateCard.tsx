@@ -8,14 +8,42 @@ import styles from './template-card.module.scss'
 
 const { Text } = Typography
 
-/** 定时投稿的秒数 → 「8 小时」「8 小时 30 分钟」；没设置定时返回 null */
+/** 延迟投稿的秒数 → 「8小时」「8小时30分钟」；没设置延迟返回 null */
 export function formatDelay(dtime?: number | null): string | null {
   if (!dtime || dtime <= 0) return null
   const hours = Math.floor(dtime / 3600)
-  // 向下取整，否则不是整分钟的 dtime 会被进位成「3 小时 60 分钟」
+  // 向下取整，否则不是整分钟的 dtime 会被进位成「3小时60分钟」
   const minutes = Math.floor((dtime % 3600) / 60)
-  if (hours > 0 && minutes > 0) return `${hours} 小时 ${minutes} 分钟`
-  return hours > 0 ? `${hours} 小时` : `${minutes} 分钟`
+  if (hours > 0 && minutes > 0) return `${hours}小时${minutes}分钟`
+  return hours > 0 ? `${hours}小时` : `${minutes}分钟`
+}
+
+function formatUtcOffset(minutes: number): string {
+  const sign = minutes < 0 ? '-' : '+'
+  const abs = Math.abs(minutes)
+  const hours = Math.floor(abs / 60)
+  const rest = abs % 60
+  return `UTC${sign}${String(hours).padStart(2, '0')}:${String(rest).padStart(2, '0')}`
+}
+
+/** 固定定时：相对开播日期的天/时/分，返回卡片上的紧凑文案和悬浮提示 */
+export function formatSchedule(
+  day?: number | null,
+  hour?: number | null,
+  minute?: number | null,
+  offset?: number | null
+): { text: string; title: string } | null {
+  if (day == null) return null
+  const dayText = day === 0 ? '当天' : `第${day + 1}天`
+  const hh = String(hour ?? 0).padStart(2, '0')
+  const mm = String(minute ?? 0).padStart(2, '0')
+  const offsetMinutes = offset ?? 480
+  const time = `${dayText}${hh}:${mm}`
+  const zone = formatUtcOffset(offsetMinutes)
+  return {
+    text: offsetMinutes === 480 ? time : `${time}(${zone})`,
+    title: `定时发布：相对开播日期 ${dayText} ${hh}:${mm}（${zone}）`,
+  }
 }
 
 /** 创作声明 / 授权声明的简短展示 */
@@ -72,7 +100,13 @@ export default function TemplateCard({
   onEdit,
   onDelete,
 }: TemplateCardProps) {
-  const delay = formatDelay(template.dtime)
+  const schedule = formatSchedule(
+    template.schedule_day,
+    template.schedule_hour,
+    template.schedule_minute,
+    template.schedule_utc_offset
+  )
+  const delay = schedule ? null : formatDelay(template.dtime)
   const tags = template.tags ?? []
   const accountText = account || '—'
   const title = template.title?.trim()
@@ -125,9 +159,15 @@ export default function TemplateCard({
             {tidName ? `(${tidName})` : null}
           </span>
         </span>
+        {schedule ? (
+          <span className={styles.metaItem} title={schedule.title}>
+            <span className={styles.label}>定时</span>
+            <span className={styles.metaValue}>{schedule.text}</span>
+          </span>
+        ) : null}
         {delay ? (
           <span className={styles.metaItem} title="录完后再等这么久投稿">
-            <span className={styles.label}>定时</span>
+            <span className={styles.label}>延迟</span>
             <span className={styles.metaValue}>{delay}</span>
           </span>
         ) : null}
