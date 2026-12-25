@@ -6,10 +6,13 @@ import { IconPlusCircle } from '@douyinfe/semi-icons'
 import { sendRequest, StudioEntity } from '../../../lib/api-streamer'
 import useSWRMutation from 'swr/mutation'
 import { useRouter } from 'next/navigation'
-import TemplateFields, { extractTidFromFormValue } from '../../../ui/TemplateFields'
+import TemplateFields, {
+  extractTidFromFormValue,
+  resolveTemplateHumanType2Field,
+} from '../../../ui/TemplateFields'
 import { FormPage, usePageLabelPosition } from '@/app/ui/shell'
 import { SubmissionLock } from '@/app/lib/submission-lock'
-import { useTypeTree } from '@/app/lib/use-streamers'
+import { useBiliUsers, useHumanType2List, useTypeTree } from '@/app/lib/use-streamers'
 import { errorMessage } from '@/app/lib/use-fleet'
 import { templateFormDefaults, templateFormPayload } from '@/app/lib/upload-template'
 
@@ -20,8 +23,25 @@ export default function Add() {
   const api = useRef<FormApi>(undefined)
   const submissionLock = useRef(new SubmissionLock()).current
   const labelPosition = usePageLabelPosition()
-  const { typeTree, isError: typeTreeError, isLoading: typeTreeLoading } = useTypeTree()
+  // 没有可用 B 站账号时 /bili/archive/pre 和 human_type2 列表必然失败，SWR 重试期间会把
+  // isLoading 重新置为 true，导致整页在加载态和表单之间反复闪烁；等账号列表有数据后再请求
+  const { biliUsers } = useBiliUsers()
+  const partitionReady = biliUsers.length > 0
+  const {
+    typeTree,
+    isError: typeTreeError,
+    isLoading: typeTreeLoading,
+  } = useTypeTree(partitionReady)
+  const {
+    humanType2List,
+    isError: humanType2Error,
+    isLoading: humanType2Loading,
+  } = useHumanType2List(partitionReady)
   const plainTid = !typeTree || typeTree.length === 0
+  const { plainHumanType2 } = resolveTemplateHumanType2Field(undefined, humanType2List)
+  // 请求失败后的后台重试会再次进入 isLoading，不应把已展示的表单替换成全屏加载
+  const partitionLoading =
+    (typeTreeLoading && !typeTreeError) || (humanType2Loading && !humanType2Error)
 
   const handleCreate = async () => {
     if (!submissionLock.acquire()) return
@@ -34,7 +54,6 @@ export default function Add() {
         user_cookie: values.user_cookie,
         id: values.id,
         tid: extractTidFromFormValue(values.tid),
-        human_type2: values.human_type2 ?? null,
         ...template,
         cover_path: values.cover_path ?? '',
         title: values.title ?? '',
@@ -49,7 +68,6 @@ export default function Add() {
         charging_pay: values.charging_pay ? 1 : 0,
         is_only_self: values.is_only_self ? 1 : 0,
         credits: values.credits,
-        uploader: values.uploader,
         extra_fields: values.extra_fields ?? '',
       }
       try {
@@ -72,13 +90,13 @@ export default function Add() {
   return (
     <FormPage
       title="新建投稿模板"
-      description="配置投稿模板,保存后可用于上传录制文件"
+      description="配置投稿模板，保存后可用于上传录制文件"
       back={{ href: '/upload-manager', label: '投稿管理' }}
       okText="创建模板"
       okIcon={<IconPlusCircle />}
-      onOk={typeTreeLoading ? undefined : handleCreate}
+      onOk={partitionLoading ? undefined : handleCreate}
     >
-      {typeTreeLoading ? (
+      {partitionLoading ? (
         <div style={{ padding: '64px 0', textAlign: 'center' }}>
           <Spin size="large" />
         </div>
@@ -96,7 +114,14 @@ export default function Add() {
           <Form
             initValues={templateFormDefaults()}
             autoScrollToError
-            render={(props: FormFCChild<any>) => <TemplateFields {...props} plainTid={plainTid} />}
+            render={(props: FormFCChild<any>) => (
+              <TemplateFields
+                {...props}
+                plainTid={plainTid}
+                plainHumanType2={plainHumanType2}
+                partitionEnabled={partitionReady}
+              />
+            )}
             getFormApi={(formApi) => (api.current = formApi)}
             labelWidth="140px"
             labelPosition={labelPosition}

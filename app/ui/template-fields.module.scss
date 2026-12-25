@@ -21,7 +21,18 @@
 
 .topicTagIcon {
   flex-shrink: 0;
-  color: #000;
+  color: var(--semi-color-text-0);
+}
+
+/* Semi Cascader 的箭头默认会被长分区文案压缩，导致选中后箭头比其他下拉偏右；固定宽度并与 Select 箭头同宽 32px */
+.templateCascader :global(.semi-cascader-arrow) {
+  flex-shrink: 0;
+  width: 32px;
+}
+
+/* 分区 Cascader 的滚动列高度对齐 Semi Select 的 270px；外层仍保留全局样式的上下各 4px 内边距 */
+.templateCascaderDropdown :global(.semi-cascader-option-lists) {
+  height: 278px;
 }
 
 .wheelScrollList :global(.semi-scrolllist-list-outer) {

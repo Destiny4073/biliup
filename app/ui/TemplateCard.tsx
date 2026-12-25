@@ -8,14 +8,18 @@ import styles from './template-card.module.scss'
 
 const { Text } = Typography
 
-/** 延迟投稿的秒数 → 「8小时」「8小时30分钟」；没设置延迟返回 null */
+/** 延迟投稿的秒数 → 「8小时」「1天2小时」「1天2小时30分钟」；没设置延迟返回 null */
 export function formatDelay(dtime?: number | null): string | null {
   if (!dtime || dtime <= 0) return null
-  const hours = Math.floor(dtime / 3600)
+  const days = Math.floor(dtime / 86400)
+  const hours = Math.floor((dtime % 86400) / 3600)
   // 向下取整，否则不是整分钟的 dtime 会被进位成「3小时60分钟」
   const minutes = Math.floor((dtime % 3600) / 60)
-  if (hours > 0 && minutes > 0) return `${hours}小时${minutes}分钟`
-  return hours > 0 ? `${hours}小时` : `${minutes}分钟`
+  const parts: string[] = []
+  if (days > 0) parts.push(`${days}天`)
+  if (hours > 0) parts.push(`${hours}小时`)
+  if (minutes > 0 || parts.length === 0) parts.push(`${minutes}分钟`)
+  return parts.join('')
 }
 
 function formatUtcOffset(minutes: number): string {
@@ -49,7 +53,7 @@ export function formatSchedule(
 /** 创作声明 / 授权声明的简短展示 */
 function statementCardLabel(template: StudioEntity): string {
   const statement = statementLabel(template)
-  if (template.copyright === 1) return `自制 · ${statement}`
+  if (template.copyright === 1) return `自制·${statement}`
   if (template.copyright === 2) return '转载'
   return statement
 }
@@ -63,6 +67,8 @@ export interface TemplateCardProps {
   account?: string | null
   /** 分区名（tid → 「网络游戏」）；拉不到分区树时为空，只显示 tid */
   tidName?: string
+  /** 新版分区名（human_type2 → 名称）；拉不到时为空，只显示 human_type2 */
+  humanType2Name?: string
   /** 分区悬浮提示：完整路径「游戏 / 网络游戏」 */
   tidHint?: string
   canSubmit: boolean
@@ -88,6 +94,7 @@ export default function TemplateCard({
   template,
   account,
   tidName,
+  humanType2Name,
   tidHint,
   canSubmit,
   canEdit,
@@ -110,6 +117,7 @@ export default function TemplateCard({
   const tags = template.tags ?? []
   const accountText = account || '—'
   const title = template.title?.trim()
+  const humanType2 = template.human_type2 ?? null
   const deleteDisabled = !!managed || !!pairLabel
 
   return (
@@ -155,8 +163,14 @@ export default function TemplateCard({
         <span className={styles.metaItem} title={tidHint ?? '投稿分区 tid'}>
           <span className={styles.label}>分区</span>
           <span className={styles.metaValue}>
-            {template.tid ?? '—'}
-            {tidName ? `(${tidName})` : null}
+            {humanType2 != null ? humanType2 : (template.tid ?? '—')}
+            {humanType2 != null
+              ? humanType2Name
+                ? `(${humanType2Name})`
+                : null
+              : tidName
+                ? `(${tidName})`
+                : null}
           </span>
         </span>
         {schedule ? (

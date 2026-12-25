@@ -1,7 +1,9 @@
 use crate::UploadLine;
 use crate::server::api::access::Caller;
 use crate::server::api::renders::{content_disposition, serve_sandboxed_file};
-use crate::server::common::upload::{build_studio, submit_to_bilibili, upload};
+use crate::server::common::upload::{
+    build_studio, submit_to_bilibili, template_delay_seconds, upload,
+};
 use crate::server::common::upload_observation::{NewTask, UploadObservations};
 use crate::server::common::util::Recorder;
 use crate::server::config::Config;
@@ -395,7 +397,13 @@ pub async fn upload_task(
                         studio.title = custom_title.to_string();
                     }
                     guard.observation().title(&studio.title);
-                    submit_to_bilibili(&bilibili, &studio, submit_api.as_deref()).await?;
+                    submit_to_bilibili(
+                        &bilibili,
+                        &studio,
+                        submit_api.as_deref(),
+                        template_delay_seconds(&upload_config),
+                    )
+                    .await?;
                     info!(task_id = id, template_id = upload_config.id, "VOD 视频上传投稿成功");
                 }
                 Ok::<_, Report<AppError>>(())

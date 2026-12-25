@@ -86,14 +86,13 @@ export default function TopicSelectField() {
   const [topics, setTopics] = useState<TopicOption[]>([])
   const [activeIndex, setActiveIndex] = useState(0)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
   const [position, setPosition] = useState<{
     left: number
     width: number
     top?: number
     bottom?: number
     maxHeight: number
-  }>({ left: 0, width: 0, top: 0, maxHeight: 300 })
+  }>({ left: 0, width: 0, top: 0, maxHeight: 270 })
 
   const selectedName =
     typeof values?.topic_name === 'string' ? values.topic_name.trim() : ''
@@ -109,7 +108,6 @@ export default function TopicSelectField() {
     setOpen(false)
     setQuery('')
     setComposing(false)
-    setError('')
   }, [])
 
   // 下拉挂在 body 上（portal）+ fixed 定位，避免被 Semi 表单字段的 overflow: hidden 裁掉，
@@ -118,11 +116,11 @@ export default function TopicSelectField() {
     const rect = rootRef.current?.getBoundingClientRect()
     if (!rect || typeof window === 'undefined') return
     const gap = 4
-    // 留出浮层上下 padding / 边框和底部安全距离，内层滚动区最大高度与 Semi Select 一致
+    // 留出浮层上下 padding / 边框和底部安全距离，内层滚动区最大高度与 Semi Select 默认值 270 一致
     const spaceBelow = window.innerHeight - rect.bottom - gap - 16
     const spaceAbove = rect.top - gap - 16
     const openUp = spaceBelow < 200 && spaceAbove > spaceBelow
-    const maxHeight = Math.min(300, Math.max(120, openUp ? spaceAbove : spaceBelow))
+    const maxHeight = Math.min(270, Math.max(120, openUp ? spaceAbove : spaceBelow))
     setPosition(
       openUp
         ? {
@@ -148,7 +146,6 @@ export default function TopicSelectField() {
     setActiveIndex(0)
     setQuery('')
     setComposing(false)
-    setError('')
     const focus = () => inputRef.current?.focus()
     if (typeof window !== 'undefined') window.requestAnimationFrame(focus)
   }, [updatePosition])
@@ -185,7 +182,6 @@ export default function TopicSelectField() {
     const defaultKey = `${tidChild}|${tidParent ?? ''}|${titleValue}`
 
     const load = async () => {
-      setError('')
       if (!keyword) {
         const cached = defaultCacheRef.current.get(defaultKey)
         if (cached) {
@@ -221,11 +217,10 @@ export default function TopicSelectField() {
           setTopics(options)
           setActiveIndex(0)
         }
-      } catch (e: any) {
+      } catch {
         if (!cancelled) {
           setTopics([])
           setActiveIndex(0)
-          setError(e?.message || '话题加载失败')
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -253,7 +248,6 @@ export default function TopicSelectField() {
     formApi.setValue('topic_name', null)
     formApi.setValue('mission_id', null)
     setQuery('')
-    setError('')
     setOpen(false)
   }
 
@@ -365,8 +359,6 @@ export default function TopicSelectField() {
               >
                 {loading ? (
                   <div className={styles.status}>加载中...</div>
-                ) : error ? (
-                  <div className={styles.status}>{error}</div>
                 ) : topics.length === 0 ? (
                   <div className={styles.status}>暂无话题</div>
                 ) : (

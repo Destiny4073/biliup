@@ -2,9 +2,9 @@
 import React, { useMemo, useRef } from 'react'
 import { Form, Spin, Toast, Typography } from '@douyinfe/semi-ui'
 import type { FormApi, FormFCChild } from '@douyinfe/semi-ui/lib/es/form'
-import TemplateFields from '@/app/ui/TemplateFields'
+import TemplateFields, { resolveTemplateHumanType2Field } from '@/app/ui/TemplateFields'
 import type { BiliType } from '@/app/lib/api-streamer'
-import { useTypeTree } from '@/app/lib/use-streamers'
+import { useHumanType2List, useTypeTree } from '@/app/lib/use-streamers'
 import { templateFormDefaults, templateFormPayload, templateToFormValues } from '@/app/lib/upload-template'
 import { IconPlusCircle } from '@douyinfe/semi-icons'
 import { FormPage, usePageLabelPosition } from '@/app/ui/shell'
@@ -46,7 +46,6 @@ function fromForm(values: Record<string, any>): TemplateInput {
     account_mid: values.account_mid ?? null,
     title: values.title ?? '',
     tid: Array.isArray(values.tid) ? values.tid[1] : (values.tid ?? null),
-    human_type2: values.human_type2 ?? null,
     ...templateFormPayload(values),
     cover_path: values.cover_path ?? '',
     description: values.description ?? '',
@@ -60,7 +59,6 @@ function fromForm(values: Record<string, any>): TemplateInput {
     charging_pay: values.charging_pay ? 1 : 0,
     is_only_self: values.is_only_self ? 1 : 0,
     credits: values.credits ?? null,
-    uploader: values.uploader ?? null,
     extra_fields: values.extra_fields ?? '',
   }
 }
@@ -84,6 +82,11 @@ export default function FleetTemplateEditor({
   const labelPosition = usePageLabelPosition()
   const api = useRef<FormApi>(undefined)
   const { typeTree, isLoading } = useTypeTree()
+  const { humanType2List, isLoading: humanType2Loading } = useHumanType2List()
+  const { plainHumanType2 } = resolveTemplateHumanType2Field(
+    template?.human_type2,
+    humanType2List,
+  )
 
   const accounts = useMemo(() => {
     const byMid = new Map<number, { uname: string; nodes: string[] }>()
@@ -147,11 +150,11 @@ export default function FleetTemplateEditor({
     <Form.Select
       field="account_mid"
       label={{ text: '投稿账号', optional: true }}
-      style={{ width: '100%', maxWidth: 320 }}
+      style={{ width: '100%', maxWidth: 272 }}
       optionList={accounts}
       showClear
       placeholder={accounts.length ? '选择节点上报的账号' : '还没有节点上报 B 站账号'}
-      extraText="房间只能派到登记了这个账号的节点；不选则节点上投稿没有账号（配合 Noop 上传插件只录不投）"
+      extraText="房间只能派到登记了这个账号的节点；不选则节点上投稿没有账号（配合模板「不上传」开关只录不投）"
     />
   )
 
@@ -162,9 +165,9 @@ export default function FleetTemplateEditor({
       back={FLEET_TEMPLATES_BACK}
       okText={template ? '保存模板' : '创建模板'}
       okIcon={template ? undefined : <IconPlusCircle />}
-      onOk={isLoading ? undefined : save}
+      onOk={isLoading || humanType2Loading ? undefined : save}
     >
-      {isLoading ? (
+      {isLoading || humanType2Loading ? (
         <div className={styles.dialogCenter}>
           <Spin />
         </div>
@@ -175,7 +178,14 @@ export default function FleetTemplateEditor({
           getFormApi={(formApi) => (api.current = formApi)}
           labelPosition={labelPosition}
           labelWidth="140px"
-          render={(props: FormFCChild<any>) => <TemplateFields {...props} accountField={accountField} plainTid={!typeTree} />}
+          render={(props: FormFCChild<any>) => (
+            <TemplateFields
+              {...props}
+              accountField={accountField}
+              plainTid={!typeTree}
+              plainHumanType2={plainHumanType2}
+            />
+          )}
         />
       )}
     </FormPage>

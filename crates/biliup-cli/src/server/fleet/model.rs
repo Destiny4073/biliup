@@ -159,6 +159,15 @@ pub struct TemplateSpec {
     pub no_disturbance: Option<u8>,
     #[serde(default)]
     pub creation_statement_id: Option<i32>,
+    /// 添加水印：0 关 / 1 开
+    #[serde(default)]
+    pub watermark: Option<u8>,
+    /// 允许二创：1 允许 / -1 不允许
+    #[serde(default)]
+    pub recreate: Option<i8>,
+    /// 在个人空间-投稿中隐藏：1 隐藏 / 2 显示
+    #[serde(default)]
+    pub space_hidden: Option<u8>,
     #[serde(default)]
     pub copyright: Option<u8>,
     #[serde(default)]

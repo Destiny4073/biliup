@@ -72,6 +72,9 @@ struct TemplateRow {
     season_name: Option<String>,
     no_disturbance: Option<u8>,
     creation_statement_id: Option<i32>,
+    watermark: Option<u8>,
+    recreate: Option<i8>,
+    space_hidden: Option<u8>,
     copyright: Option<u8>,
     copyright_source: Option<String>,
     cover_path: Option<String>,
@@ -115,6 +118,9 @@ impl From<TemplateRow> for Template {
                 season_name: row.season_name,
                 no_disturbance: row.no_disturbance,
                 creation_statement_id: row.creation_statement_id,
+                watermark: row.watermark,
+                recreate: row.recreate,
+                space_hidden: row.space_hidden,
                 copyright: row.copyright,
                 copyright_source: row.copyright_source,
                 cover_path: row.cover_path,
@@ -145,7 +151,7 @@ impl From<TemplateRow> for Template {
     }
 }
 
-const TEMPLATE_COLUMNS: &str = "template_name, title, tid, human_type2, topic_id, topic_name, mission_id, season_id, season_name, no_disturbance, creation_statement_id, copyright, copyright_source, cover_path, \
+const TEMPLATE_COLUMNS: &str = "template_name, title, tid, human_type2, topic_id, topic_name, mission_id, season_id, season_name, no_disturbance, creation_statement_id, watermark, recreate, space_hidden, copyright, copyright_source, cover_path, \
      description, dynamic, dtime, schedule_day, schedule_hour, schedule_minute, schedule_utc_offset, dolby, hires, charging_pay, no_reprint, is_only_self, uploader, \
      account_mid, tags, credits, up_selection_reply, up_close_reply, up_close_danmu, extra_fields";
 
@@ -165,6 +171,9 @@ fn bind_template<'q>(
         .bind(&spec.season_name)
         .bind(spec.no_disturbance)
         .bind(spec.creation_statement_id)
+        .bind(spec.watermark)
+        .bind(spec.recreate)
+        .bind(spec.space_hidden)
         .bind(spec.copyright)
         .bind(&spec.copyright_source)
         .bind(&spec.cover_path)
@@ -214,7 +223,7 @@ pub async fn insert_template<'e>(
 ) -> AppResult<Template> {
     let sql = format!(
         "INSERT INTO fleet_templates ({TEMPLATE_COLUMNS}, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *"
     );
     let row = bind_template(sqlx::query_as(&sql), spec)
         .bind(now)

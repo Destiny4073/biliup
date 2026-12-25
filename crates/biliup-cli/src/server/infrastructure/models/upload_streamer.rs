@@ -31,6 +31,12 @@ pub struct UploadStreamer {
     pub no_disturbance: Option<u8>,
     /// 创作声明：-1 内容无需标注 / 1 含AI生成内容 / 2 含虚构演绎内容 / 3 内容含营销信息 / 4 个人观点，仅供参考；转载时为空
     pub creation_statement_id: Option<i32>,
+    /// 添加水印：0 关 / 1 开
+    pub watermark: Option<u8>,
+    /// 允许二创：1 允许 / -1 不允许
+    pub recreate: Option<i8>,
+    /// 在个人空间-投稿中隐藏：1 隐藏 / 2 显示
+    pub space_hidden: Option<u8>,
     /// 版权类型（1-自制，2-转载，3-其他创作声明）
     pub copyright: Option<u8>,
     /// 转载来源
@@ -97,6 +103,9 @@ pub struct InsertUploadStreamer {
     pub season_name: Option<String>,
     pub no_disturbance: Option<u8>,
     pub creation_statement_id: Option<i32>,
+    pub watermark: Option<u8>,
+    pub recreate: Option<i8>,
+    pub space_hidden: Option<u8>,
     pub copyright: Option<u8>,
     pub copyright_source: Option<String>,
     pub cover_path: Option<String>,

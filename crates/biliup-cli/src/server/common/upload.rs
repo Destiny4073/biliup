@@ -15,7 +15,9 @@ use crate::server::infrastructure::models::hook_step::{
 use crate::server::infrastructure::models::upload_streamer::UploadStreamer;
 use crate::server::workbench::retention::Retention;
 use async_channel::Receiver;
-use biliup::bilibili::{BiliBili, CreationStatement, Credit, ResponseData, Studio, TopicDetail, Video};
+use biliup::bilibili::{
+    BiliBili, CreationStatement, Credit, ResponseData, Studio, TopicDetail, Video, Watermark,
+};
 use biliup::client::StatelessClient;
 use biliup::credential::login_by_cookies;
 use biliup::error::Kind;
@@ -175,8 +177,13 @@ where
         if let Some(task) = TaskObservation::current() {
             task.title(&studio.title);
         }
-        let receipt =
-            submit_to_bilibili(&upload_context.bilibili, &studio, submit_api.as_deref()).await?;
+        let receipt = submit_to_bilibili(
+            &upload_context.bilibili,
+            &studio,
+            submit_api.as_deref(),
+            template_delay_seconds(upload_config),
+        )
+        .await?;
         if let Some(data) = receipt.data {
             let archive = data
                 .get("bvid")
@@ -897,12 +904,13 @@ pub async fn submit_to_bilibili(
     bilibili: &BiliBili,
     studio: &Studio,
     submit_api: Option<&str>,
+    delay_seconds: Option<u32>,
 ) -> AppResult<ResponseData> {
     if let Some(task) = TaskObservation::current() {
         task.submitting().await;
     }
     // 文件上传完、真正发投稿请求前再判断一次：不足 5 分钟就改为立即发布
-    let dtime = strip_imminent_schedule(studio.dtime, now_unix());
+    let dtime = final_submit_dtime(studio.dtime, delay_seconds, now_unix());
     let adjusted = (dtime != studio.dtime).then(|| {
         let mut copy = studio.clone();
         copy.dtime = dtime;
@@ -1057,6 +1065,9 @@ pub(crate) fn ceil_publish_ts(ts: u64) -> u64 {
     }
 }
 
+/// 已经是 Unix 时间戳（≥ 2001-09-09）的 dtime 视为绝对时间，否则视为延迟秒数。
+const PUBLISH_TS_UNIX_FLOOR: u32 = 1_000_000_000;
+
 /// 把配置里的 `dtime` 转成 B 站要求的 10 位 Unix 时间戳。
 ///
 /// Web UI / Python 版存的是**延迟秒数**（提交后再等这么久公开），B 站接口要的是绝对时间。
@@ -1064,8 +1075,7 @@ pub(crate) fn ceil_publish_ts(ts: u64) -> u64 {
 /// 最终时间统一把非 00 秒向上补到下一分钟。
 pub(crate) fn scheduled_publish_ts(dtime: Option<u32>, now_unix: u64) -> Option<u32> {
     let value = dtime?;
-    const UNIX_TS_FLOOR: u32 = 1_000_000_000; // 2001-09-09
-    let ts = if value >= UNIX_TS_FLOOR {
+    let ts = if value >= PUBLISH_TS_UNIX_FLOOR {
         value as u64
     } else {
         now_unix.saturating_add(value as u64)
@@ -1104,7 +1114,20 @@ fn fixed_schedule_ts(
     u32::try_from(local.timestamp()).ok()
 }
 
-/// 模板最终交给 B 站的定时时间：
+/// 模板里配的「提交后再等 N 秒公开」的相对延迟；固定定时或已是绝对时间戳时返回 None。
+///
+/// 这种相对延迟不能在 `build_studio` 时就算死：从上传完到真正发投稿请求还有封面上传等耗时，
+/// 提前算好的时间会被耗掉余量，导致设 5 分钟时提交前不足 5 分钟被误改成立即发布。
+pub(crate) fn template_delay_seconds(upload_config: &UploadStreamer) -> Option<u32> {
+    if upload_config.schedule_day.is_some() {
+        return None;
+    }
+    upload_config
+        .dtime
+        .filter(|&value| value > 0 && value < PUBLISH_TS_UNIX_FLOOR)
+}
+
+/// 模板最终交给 B 站的定时时间（用于 build_studio 组装/预览）：
 /// - 配了固定定时（schedule_day/hour/minute）时按场次开播日期计算；
 /// - 否则沿用旧的 `dtime`（延迟秒数或已经是 Unix 时间戳）。
 pub(crate) fn template_publish_ts(
@@ -1121,6 +1144,33 @@ pub(crate) fn template_publish_ts(
 /// 确认发送投稿请求前：距设定时间不足 5 分钟（包括已经过了设定时间）时移除定时。
 pub(crate) fn strip_imminent_schedule(dtime: Option<u32>, now_unix: u64) -> Option<u32> {
     dtime.filter(|at| u64::from(*at) >= now_unix.saturating_add(5 * 60))
+}
+
+/// 真正发投稿请求前最终确定 `dtime`：
+/// - 模板的相对延迟秒数此时才用 `now_unix` 换算，不再沿用 `build_studio` 时的旧值；
+/// - 固定定时/绝对时间戳（`delay_seconds == None`）保持原值；
+/// - 最后统一把距 `now_unix` 不足 5 分钟的时间改为立即发布。
+pub(crate) fn final_submit_dtime(
+    absolute: Option<u32>,
+    delay_seconds: Option<u32>,
+    now_unix: u64,
+) -> Option<u32> {
+    let target = match delay_seconds {
+        Some(delay) => scheduled_publish_ts(Some(delay), now_unix),
+        None => absolute,
+    };
+    strip_imminent_schedule(target, now_unix)
+}
+
+/// 提交前按当前时间重算模板里的相对延迟（固定定时/绝对时间戳保持不变）。
+pub(crate) fn refresh_template_delay(
+    studio: &mut Studio,
+    upload_config: &UploadStreamer,
+    now_unix: u64,
+) {
+    if let Some(delay) = template_delay_seconds(upload_config) {
+        studio.dtime = scheduled_publish_ts(Some(delay), now_unix);
+    }
 }
 
 fn now_unix() -> u64 {
@@ -1385,6 +1435,9 @@ pub(crate) fn studio_from_template(
         .maybe_topic_detail(topic_detail)
         .maybe_mission_id(mission_id)
         .maybe_creation_statement(creation_statement)
+        .maybe_watermark(upload_config.watermark.map(|state| Watermark { state }))
+        .maybe_recreate(upload_config.recreate)
+        .maybe_space_hidden(upload_config.space_hidden)
         .title(title)
         .videos(videos)
         .dolby(upload_config.dolby.unwrap_or_default())
@@ -1517,6 +1570,9 @@ mod tests {
             season_name: None,
             no_disturbance: None,
             creation_statement_id: None,
+            watermark: None,
+            recreate: None,
+            space_hidden: None,
             copyright: Some(1),
             copyright_source: None,
             cover_path: None,
@@ -2194,6 +2250,83 @@ mosaic_config: Some(value),
             None
         );
         assert_eq!(strip_imminent_schedule(None, now), None);
+    }
+
+    /// 仿真：模板设 5 分钟延迟，build_studio 时算出的旧绝对时间到提交时可能已不足 5 分钟；
+    /// 提交前用 `final_submit_dtime` 按当前时间重算相对延迟后，任意耗时都保持 5 分钟定时。
+    #[test]
+    fn simulate_five_minute_delay_is_recomputed_at_submit() {
+        let mut upload_config: UploadStreamer = serde_json::from_value(serde_json::json!({
+            "id": 3,
+            "template_name": "延迟发布仿真",
+            "title": "延迟发布仿真",
+            "tid": 21,
+            "copyright": 1,
+            "description": "",
+            "tags": ["直播回放"]
+        }))
+        .unwrap();
+        upload_config.schedule_day = None;
+        upload_config.dtime = Some(5 * 60);
+        assert_eq!(template_delay_seconds(&upload_config), Some(300));
+
+        let base_minute = 1_800_000_000_u64; // 整分钟对齐，秒数 = 00
+        let start = Utc.timestamp_opt(base_minute as i64, 0).unwrap();
+
+        for second in 0..60_u64 {
+            let build_now = base_minute + second;
+            let preview_target = template_publish_ts(&upload_config, start, build_now).unwrap();
+            for gap in 0..=3600_u64 {
+                let submit_now = build_now + gap;
+                let actual = final_submit_dtime(
+                    Some(preview_target),
+                    template_delay_seconds(&upload_config),
+                    submit_now,
+                );
+                assert_eq!(
+                    actual,
+                    scheduled_publish_ts(Some(300), submit_now),
+                    "build_second={second} gap={gap}s"
+                );
+                assert!(actual.is_some(), "相对延迟不应被判定为不足 5 分钟");
+            }
+        }
+
+        // 旧链路的对照：build 时恰好落在整分，仅晚 1 秒提交就会被判成不足 5 分钟
+        let preview_target = template_publish_ts(&upload_config, start, base_minute).unwrap();
+        assert_eq!(preview_target, (base_minute + 300) as u32);
+        assert_eq!(
+            strip_imminent_schedule(Some(preview_target), base_minute + 1),
+            None
+        );
+
+        // 固定定时/绝对时间戳不走相对延迟重算，仍按提交时距不足 5 分钟改为立即发布
+        let absolute = base_minute + 299;
+        assert_eq!(
+            final_submit_dtime(Some(absolute as u32), None, base_minute),
+            None
+        );
+        assert_eq!(
+            final_submit_dtime(Some((base_minute + 300) as u32), None, base_minute),
+            Some((base_minute + 300) as u32)
+        );
+
+        // 切片队列在封面上传后用 refresh_template_delay 更新 studio.dtime
+        let mut studio: Studio =
+            serde_json::from_value(serde_json::json!({"title": "t", "tid": 171})).unwrap();
+        studio.dtime = Some(preview_target);
+        refresh_template_delay(&mut studio, &upload_config, base_minute + 30);
+        assert_eq!(
+            studio.dtime,
+            scheduled_publish_ts(Some(300), base_minute + 30)
+        );
+
+        // 固定定时优先时，不把 dtime 当相对延迟重算；已是绝对时间戳的 dtime 同理
+        upload_config.schedule_day = Some(0);
+        assert_eq!(template_delay_seconds(&upload_config), None);
+        upload_config.schedule_day = None;
+        upload_config.dtime = Some(1_900_000_000);
+        assert_eq!(template_delay_seconds(&upload_config), None);
     }
 
     #[test]
@@ -3231,6 +3364,33 @@ mod template_creation_statement_tests {
         assert_eq!(body["tid"], 21);
         assert_eq!(body["human_type2"], 1001);
         assert!(body.get("tid_v2").is_none());
+    }
+
+    #[test]
+    fn watermark_recreate_and_space_hidden_are_forwarded() {
+        let body = template_body(|t| {
+            t.watermark = Some(1);
+            t.recreate = Some(-1);
+            t.space_hidden = Some(2);
+        });
+        assert_eq!(body["watermark"]["state"], 1);
+        assert_eq!(body["recreate"], -1);
+        assert_eq!(body["space_hidden"], 2);
+    }
+
+    #[test]
+    fn watermark_first_class_field_overrides_extra_fields() {
+        let mut upload_config = template();
+        upload_config.watermark = Some(1);
+        upload_config.extra_fields = Some(
+            r#"{"watermark":{"state":0},"custom":{"k":1}}"#.into(),
+        );
+        let studio = studio_from_template(&upload_config, Vec::new(), &recorder());
+        let body = serde_json::to_value(&studio).unwrap();
+        assert_eq!(body["watermark"]["state"], 1);
+        assert_eq!(body["custom"]["k"], 1);
+        let text = serde_json::to_string(&studio).unwrap();
+        assert_eq!(text.matches("\"watermark\"").count(), 1);
     }
 
     #[test]

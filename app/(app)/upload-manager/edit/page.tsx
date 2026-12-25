@@ -6,13 +6,14 @@ import { fetcher, sendRequest, StudioEntity } from '@/app/lib/api-streamer'
 import TemplateFields, {
   extractTidFromFormValue,
   parseTemplateEditId,
+  resolveTemplateHumanType2Field,
   resolveTemplateTidField,
 } from '@/app/ui/TemplateFields'
 import useSWRMutation from 'swr/mutation'
 import { useRouter, useSearchParams } from 'next/navigation'
 import type { FormApi, FormFCChild } from '@douyinfe/semi-ui/lib/es/form'
 import useSWR, { mutate as revalidate } from 'swr'
-import { useTypeTree } from '@/app/lib/use-streamers'
+import { useBiliUsers, useHumanType2List, useTypeTree } from '@/app/lib/use-streamers'
 import { FormPage, usePageLabelPosition } from '@/app/ui/shell'
 import { SubmissionLock } from '@/app/lib/submission-lock'
 import { useMe } from '@/app/lib/use-me'
@@ -36,7 +37,21 @@ const Edit = () => {
     me && allowed && !managed && templateId !== null ? `/v1/upload/streamers/${templateId}` : null,
     fetcher,
   )
-  const { typeTree, isError: typeTreeError, isLoading: typeTreeLoading } = useTypeTree()
+  // 没有可用 B 站账号时不请求分区树和新版分区列表，避免失败后 SWR 重试导致整页反复进入加载态
+  const { biliUsers } = useBiliUsers()
+  const partitionReady = biliUsers.length > 0
+  const {
+    typeTree,
+    isError: typeTreeError,
+    isLoading: typeTreeLoading,
+  } = useTypeTree(partitionReady)
+  const {
+    humanType2List,
+    isError: humanType2Error,
+    isLoading: humanType2Loading,
+  } = useHumanType2List(partitionReady)
+  const partitionLoading =
+    (typeTreeLoading && !typeTreeError) || (humanType2Loading && !humanType2Error)
   const api = useRef<FormApi>(undefined)
   const submissionLock = useRef(new SubmissionLock()).current
   const labelPosition = usePageLabelPosition()
@@ -104,7 +119,7 @@ const Edit = () => {
     )
   }
 
-  if (isLoading || !data || typeTreeLoading) {
+  if (isLoading || !data || partitionLoading) {
     return (
       <FormPage title="编辑投稿模板" back={BACK}>
         <div style={{ padding: '64px 0', textAlign: 'center' }}>
@@ -118,6 +133,18 @@ const Edit = () => {
   // 其余开关是 0 / 1。只认 1 时打开过的开关回显成关，一保存就被写成 0
   const flagOn = (flag: unknown) => flag === 1 || flag === true
   const { plainTid, tidValue, missingParent } = resolveTemplateTidField(data.tid, typeTree)
+  const { plainHumanType2, missingHumanType2 } = resolveTemplateHumanType2Field(
+    data.human_type2,
+    humanType2List,
+  )
+  const partitionMissingText =
+    missingParent && missingHumanType2
+      ? `当前模板分区 ID (${data.tid}) 和新版分区 ID (${data.human_type2}) 不在最新分区树中，已切换为直接填写分区 ID 模式`
+      : missingParent
+        ? `当前模板分区 ID (${data.tid}) 不在最新分区树中，已切换为直接填写分区 ID 模式`
+        : missingHumanType2
+          ? `当前模板新版分区 ID (${data.human_type2}) 不在最新分区树中，已切换为直接填写分区 ID 模式`
+          : null
 
   const uploadStreamers = {
     ...data,
@@ -144,7 +171,6 @@ const Edit = () => {
         user_cookie: values.user_cookie,
         id: values.id,
         tid: extractTidFromFormValue(values.tid),
-        human_type2: values.human_type2 ?? null,
         ...template,
         cover_path: values.cover_path ?? '',
         title: values.title ?? '',
@@ -159,7 +185,6 @@ const Edit = () => {
         charging_pay: values.charging_pay ? 1 : 0,
         is_only_self: values.is_only_self ? 1 : 0,
         credits: values.credits ?? null,
-        uploader: values.uploader ?? null,
         extra_fields: values.extra_fields ?? '',
       }
       try {
@@ -196,19 +221,26 @@ const Edit = () => {
           style={{ marginBottom: 16 }}
           description={`分区列表加载失败（${errorMessage(typeTreeError) || '需要至少一个可用的 B 站账号'}），已切换为直接填写分区 ID 模式`}
         />
-      ) : missingParent ? (
+      ) : partitionMissingText ? (
         <Banner
           type="info"
           fullMode={false}
           closeIcon={null}
           style={{ marginBottom: 16 }}
-          description={`当前模板分区 ID (${data.tid}) 不在最新分区树中，已切换为直接填写分区 ID 模式`}
+          description={partitionMissingText}
         />
       ) : null}
       <Form
         initValues={uploadStreamers}
         autoScrollToError
-        render={(props: FormFCChild<any>) => <TemplateFields {...props} plainTid={plainTid} />}
+        render={(props: FormFCChild<any>) => (
+          <TemplateFields
+            {...props}
+            plainTid={plainTid}
+            plainHumanType2={plainHumanType2}
+            partitionEnabled={partitionReady}
+          />
+        )}
         getFormApi={(formApi) => (api.current = formApi)}
         labelWidth="140px"
         labelPosition={labelPosition}

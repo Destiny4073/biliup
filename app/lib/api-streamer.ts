@@ -131,6 +131,12 @@ tid: number;
 	/** 新版分区 human_type2（可选，与旧版 tid 可同时设置） */
 	human_type2?: number | null;
 	creation_statement_id?: number | null;
+	/** 添加水印：0 关 / 1 开 */
+	watermark?: number | null;
+	/** 允许二创：1 允许 / -1 不允许 */
+	recreate?: number | null;
+	/** 在个人空间-投稿中隐藏：1 隐藏 / 2 显示 */
+	space_hidden?: number | null;
 	/** 参与话题 ID */
 	topic_id?: number | null;
 	/** 参与话题名称 */
@@ -166,7 +172,7 @@ tid: number;
 	up_close_danmu: number;
 	charging_pay: number;
 	credits: Credit[];
-	uploader: string;
+	uploader: string | null;
 	extra_fields?: string;
 }
 

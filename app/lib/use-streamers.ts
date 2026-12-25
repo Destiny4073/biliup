@@ -63,10 +63,10 @@ export function useBiliUsers(enabled = true) {
 }
 
 /** 新版投稿页顶层分区（human_type2）：GET /bili/archive/human/type2/list 的 data.type_list */
-export function useHumanType2List() {
+export function useHumanType2List(enabled = true) {
   const {can} = useMe();
   const { data, error, isLoading } = useSWR<any>(
-    can("upload.submit") ? "/bili/archive/human/type2/list" : null,
+    enabled && can("upload.submit") ? "/bili/archive/human/type2/list" : null,
     fetcher
   );
   const types: HumanType2[] = useMemo(() => {
@@ -142,9 +142,12 @@ export function useSeasonList(query: string | null, enabled: boolean) {
   };
 }
 
-export function useTypeTree() {
+export function useTypeTree(enabled = true) {
   const {can} = useMe();
-  const { data: archivePre, error, isLoading } = useSWR(can("upload.submit") ? "/bili/archive/pre" : null, fetcher);
+  const { data: archivePre, error, isLoading } = useSWR(
+    enabled && can("upload.submit") ? "/bili/archive/pre" : null,
+    fetcher
+  );
   // 包一层 useMemo：下游（useTidNames、TemplateFields 的 Cascader）按引用做缓存，
   // 每次渲染都 map 出一个新数组的话，那些 useMemo 等于没生效
   const treeData = useMemo(() => archivePre?.data?.typelist.map((type: BiliType)=> {
@@ -175,8 +178,8 @@ export interface TypeTreeNode {
  * 分区随账号类型而变（认证号、机构号能看到更多）。
  * 没有 upload.submit 权限、本机没有可用 cookie、接口失败时 map 为空，调用方回落到裸 tid。
  */
-export function useTidNames() {
-  const {typeTree} = useTypeTree();
+export function useTidNames(enabled = true) {
+  const {typeTree} = useTypeTree(enabled);
 
   return useMemo(() => {
     const map = new Map<number, {name: string; path: string}>();

@@ -3,7 +3,9 @@ use crate::server::api::live_preview::direct_capability;
 use crate::server::api::redact;
 use crate::server::auto_clip::runner::streamer_opted_in;
 use crate::server::common::recording_policy::{self, Rejection};
-use crate::server::common::upload::{build_studio, submit_to_bilibili, upload};
+use crate::server::common::upload::{
+    build_studio, submit_to_bilibili, template_delay_seconds, upload,
+};
 use crate::server::common::upload_observation::{NewTask, UploadObservations};
 use crate::server::common::util::Recorder;
 use crate::server::config::Config;
@@ -1373,7 +1375,13 @@ pub async fn post_uploads(
                     );
                     let studio = build_studio(&upload_config, &bilibili, videos, &recorder).await?;
                     guard.observation().title(&studio.title);
-                    submit_to_bilibili(&bilibili, &studio, submit_api.as_deref()).await?;
+                    submit_to_bilibili(
+                        &bilibili,
+                        &studio,
+                        submit_api.as_deref(),
+                        template_delay_seconds(&upload_config),
+                    )
+                    .await?;
                     info!(template_id = upload_config.id, "通过页面上传成功");
                 }
                 Ok::<_, Report<AppError>>(())

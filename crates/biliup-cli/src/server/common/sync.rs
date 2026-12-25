@@ -1,8 +1,8 @@
 use crate::server::common::downloaded::HookFile;
 use crate::server::common::upload::{
     UploadContext, aid_from_submit, build_studio, complete_byte_stream, edit_to_bilibili,
-    execute_postprocessor, initialize_upload_context, submit_to_bilibili, upload_byte_stream_parts,
-    upload_single_file,
+    execute_postprocessor, initialize_upload_context, submit_to_bilibili, template_delay_seconds,
+    upload_byte_stream_parts, upload_single_file,
 };
 use crate::server::common::upload_observation::{FileObservation, TaskObservation};
 use crate::server::common::util::Recorder;
@@ -923,7 +923,8 @@ async fn commit_unconfirmed(
             info!(parts = videos_len, aid, "边录边传追加分P成功");
         } else {
             let mut studio = build_studio(upload_config, bilibili, videos, recorder).await?;
-            let ret = match submit_to_bilibili(bilibili, &studio, submit_api).await {
+            let delay_seconds = template_delay_seconds(upload_config);
+            let ret = match submit_to_bilibili(bilibili, &studio, submit_api, delay_seconds).await {
                 Ok(ret) => ret,
                 Err(error) => {
                     state.first_submit_uncertain = true;

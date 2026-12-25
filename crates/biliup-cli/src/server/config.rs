@@ -519,6 +519,18 @@ pub struct StreamerConfig {
     #[serde(default)]
     pub creation_statement_id: Option<i32>,
 
+    /// 添加水印：0 关 / 1 开
+    #[serde(default)]
+    pub watermark: Option<u8>,
+
+    /// 允许二创：1 允许 / -1 不允许
+    #[serde(default)]
+    pub recreate: Option<i8>,
+
+    /// 在个人空间-投稿中隐藏：1 隐藏 / 2 显示
+    #[serde(default)]
+    pub space_hidden: Option<u8>,
+
     /// 版权类型
     #[serde(default)]
     pub copyright: Option<u8>,
@@ -1308,11 +1320,14 @@ streamers:
     }
 #[test]
     fn streamer_config_round_trips_creation_statement_id() {
-        let raw = r#"{"url":["https://example.com"],"tid":95,"human_type2":1001,"creation_statement_id":1,"topic_id":1338178,"topic_name":"一起玩原神","mission_id":4076381,"schedule_day":1,"schedule_hour":15,"schedule_minute":30,"schedule_utc_offset":480,"tags":["a"]}"#;
+        let raw = r#"{"url":["https://example.com"],"tid":95,"human_type2":1001,"creation_statement_id":1,"watermark":1,"recreate":-1,"space_hidden":2,"topic_id":1338178,"topic_name":"一起玩原神","mission_id":4076381,"schedule_day":1,"schedule_hour":15,"schedule_minute":30,"schedule_utc_offset":480,"tags":["a"]}"#;
         let cfg: StreamerConfig = serde_json::from_str(raw).unwrap();
         assert_eq!(cfg.tid, Some(95));
         assert_eq!(cfg.human_type2, Some(1001));
         assert_eq!(cfg.creation_statement_id, Some(1));
+        assert_eq!(cfg.watermark, Some(1));
+        assert_eq!(cfg.recreate, Some(-1));
+        assert_eq!(cfg.space_hidden, Some(2));
         assert_eq!(cfg.topic_id, Some(1338178));
         assert_eq!(cfg.topic_name.as_deref(), Some("一起玩原神"));
         assert_eq!(cfg.mission_id, Some(4076381));
@@ -1323,6 +1338,9 @@ streamers:
         let back = serde_json::to_value(&cfg).unwrap();
         assert_eq!(back["human_type2"], 1001);
         assert_eq!(back["creation_statement_id"], 1);
+        assert_eq!(back["watermark"], 1);
+        assert_eq!(back["recreate"], -1);
+        assert_eq!(back["space_hidden"], 2);
         assert_eq!(back["topic_id"], 1338178);
         assert_eq!(back["topic_name"], "一起玩原神");
         assert_eq!(back["mission_id"], 4076381);
@@ -1334,6 +1352,9 @@ streamers:
             serde_json::from_str(r#"{"url":["https://example.com"],"tid":171}"#).unwrap();
         assert!(legacy.human_type2.is_none());
         assert!(legacy.creation_statement_id.is_none());
+        assert!(legacy.watermark.is_none());
+        assert!(legacy.recreate.is_none());
+        assert!(legacy.space_hidden.is_none());
         assert!(legacy.topic_id.is_none());
         assert!(legacy.topic_name.is_none());
         assert!(legacy.mission_id.is_none());

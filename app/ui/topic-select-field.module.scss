@@ -1,5 +1,5 @@
 /* 参与话题下拉：触发器同 .semi-select，高度 32px、宽度与新版分区一致（272px），
-   展开层最大高度同 Semi Select 选项列表（300px），颜色和圆角取自页面主题 token。 */
+   展开层最大高度同 Semi Select 选项列表（270px），颜色和圆角取自页面主题 token。 */
 .root,
 .dropdown {
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
@@ -92,6 +92,17 @@
   flex-shrink: 0;
 }
 
+/* 展开动画与 Semi Popover / Select 下拉保持一致 */
+@keyframes dropdownZoomIn {
+  from {
+    opacity: 0;
+    transform: scale(0.8, 0.8);
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
 .dropdown {
   position: fixed;
   z-index: 1050;
@@ -102,6 +113,8 @@
   border-radius: var(--biliup-radius-lg, var(--semi-border-radius-large));
   background: var(--semi-color-bg-3);
   box-shadow: var(--semi-shadow-elevated);
+  animation: dropdownZoomIn 100ms cubic-bezier(0.215, 0.61, 0.355, 1);
+  animation-fill-mode: forwards;
 }
 
 .listScroll {

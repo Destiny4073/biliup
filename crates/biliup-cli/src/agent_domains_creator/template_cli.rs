@@ -44,6 +44,15 @@ pub struct TemplateFieldsArgs {
     /// 转载来源
     #[arg(long)]
     pub source: Option<String>,
+    /// 添加水印（0 关 / 1 开）
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=1))]
+    pub watermark: Option<u8>,
+    /// 允许二创（1 允许 / -1 不允许）
+    #[arg(long, value_parser = clap::value_parser!(i8).range(-1..=1))]
+    pub recreate: Option<i8>,
+    /// 在个人空间-投稿中隐藏（1 隐藏 / 2 显示）
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=2))]
+    pub space_hidden: Option<u8>,
     /// 封面路径或 URL
     #[arg(long)]
     pub cover: Option<String>,
@@ -426,6 +435,9 @@ fn empty_insert_template(name: &str) -> InsertUploadStreamer {
         season_name: None,
         no_disturbance: None,
         creation_statement_id: None,
+        watermark: None,
+        recreate: None,
+        space_hidden: None,
         copyright: Some(1),
         copyright_source: None,
         cover_path: None,
@@ -466,6 +478,9 @@ fn upload_streamer_to_insert(t: &UploadStreamer) -> InsertUploadStreamer {
         season_name: t.season_name.clone(),
         no_disturbance: t.no_disturbance,
         creation_statement_id: t.creation_statement_id,
+        watermark: t.watermark,
+        recreate: t.recreate,
+        space_hidden: t.space_hidden,
         copyright: t.copyright,
         copyright_source: t.copyright_source.clone(),
         cover_path: t.cover_path.clone(),
@@ -513,6 +528,15 @@ fn apply_fields_to_insert(
     }
     if let Some(ref source) = fields.source {
         payload.copyright_source = Some(source.clone());
+    }
+    if let Some(watermark) = fields.watermark {
+        payload.watermark = Some(watermark);
+    }
+    if let Some(recreate) = fields.recreate {
+        payload.recreate = Some(recreate);
+    }
+    if let Some(space_hidden) = fields.space_hidden {
+        payload.space_hidden = Some(space_hidden);
     }
     if let Some(ref cover) = fields.cover {
         payload.cover_path = Some(cover.clone());

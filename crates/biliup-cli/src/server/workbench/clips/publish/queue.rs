@@ -14,7 +14,8 @@
 
 use super::{Archive, ClipVars, StudioOverride, cover_file, session_info, template_for};
 use crate::server::common::upload::{
-    UploadContext, initialize_upload_context, submit_to_bilibili, upload_single_file_with_progress,
+    UploadContext, initialize_upload_context, refresh_template_delay, submit_to_bilibili,
+    upload_single_file_with_progress,
 };
 use crate::server::common::upload_observation::{NewTask, UploadObservations};
 use crate::server::config::Config;
@@ -242,7 +243,7 @@ impl Connection for BiliConnection {
     }
 
     async fn submit(&self, studio: &Studio) -> Result<Submitted, Failure> {
-        let ret = submit_to_bilibili(&self.context.bilibili, studio, self.submit_api.as_deref())
+        let ret = submit_to_bilibili(&self.context.bilibili, studio, self.submit_api.as_deref(), None)
             .await
             .map_err(|e| describe_submit(&e))?;
         let bvid = ret
@@ -1128,6 +1129,13 @@ impl ClipPublisher {
         if let Err(e) = clips::begin_submit(&self.pool, &ids, job, now_ms()).await {
             return Outcome::Failed(format!("投稿前写数据库出错，没有投稿：{e}"));
         }
+        // 封面等耗时之后，按当前时间重算模板里的相对延迟，避免 5 分钟下限被前面的耗时刻掉
+        let effective_template = archive.effective_template();
+        refresh_template_delay(
+            &mut studio,
+            &effective_template,
+            u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0),
+        );
         let submitted = match connection.submit(&studio).await {
             Ok(s) => s,
             Err(Failure::Unknown(message)) => return Outcome::SubmitUnknown(message),

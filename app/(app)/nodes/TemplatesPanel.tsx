@@ -105,9 +105,9 @@ export default function TemplatesPanel({
               <Text strong ellipsis={{ showTooltip: true }} className={styles.templateName}>
                 {template.template_name}
               </Text>
-              {template.uploader ? (
-                <Tag size="small" color={template.uploader === 'Noop' ? 'grey' : 'blue'}>
-                  {template.uploader}
+              {template.uploader?.trim().toLowerCase() === 'noop' ? (
+                <Tag size="small" color="grey">
+                  Noop
                 </Tag>
               ) : null}
             </div>

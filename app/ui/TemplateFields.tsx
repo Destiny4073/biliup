@@ -20,6 +20,7 @@ import {
   ScrollList,
   ScrollItem,
   Tag,
+  Tooltip,
   // TextArea,
   useFormState,
 } from '@douyinfe/semi-ui'
@@ -87,6 +88,23 @@ export function resolveTemplateTidField(
     return { plainTid: true, tidValue: tid, missingParent: true }
   }
   return { plainTid: false, tidValue: [parent, tid], missingParent: false }
+}
+
+/** 新版分区列表不可用或已填 human_type2 不在最新列表中时，降级为直接填写数字 */
+export function resolveTemplateHumanType2Field(
+  humanType2: number | null | undefined,
+  list: { id: number; name: string }[] | undefined,
+): { plainHumanType2: boolean; humanType2Value: number | undefined; missingHumanType2: boolean } {
+  if (!list || list.length === 0) {
+    return { plainHumanType2: true, humanType2Value: humanType2 ?? undefined, missingHumanType2: false }
+  }
+  if (humanType2 === null || humanType2 === undefined) {
+    return { plainHumanType2: false, humanType2Value: undefined, missingHumanType2: false }
+  }
+  if (!list.some((item) => item.id === humanType2)) {
+    return { plainHumanType2: true, humanType2Value: humanType2, missingHumanType2: true }
+  }
+  return { plainHumanType2: false, humanType2Value: humanType2, missingHumanType2: false }
 }
 
 /** 从 Cascader `[parent, child]` 或 plainTid 数字输入中统一提取二级分区 tid */
@@ -193,6 +211,10 @@ type TemplateFieldsProps = FormFCChild<StudioEntity & { isDtime: boolean; isSche
   accountField?: React.ReactNode
   /** 分区树拉不到时（本机没有 B 站账号）改为直接填分区 ID，值是数字而不是 [父, 子] */
   plainTid?: boolean
+  /** 新版分区列表拉不到或快照中的 human_type2 不在列表时改为直接填新版分区 ID */
+  plainHumanType2?: boolean
+  /** 是否允许请求分区树和新版分区列表；没有可用账号时传 false，避免必然失败的请求反复重试 */
+  partitionEnabled?: boolean
 }
 
 const TemplateFields: React.FC<TemplateFieldsProps> = ({
@@ -201,6 +223,8 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
   values,
   accountField,
   plainTid,
+  plainHumanType2,
+  partitionEnabled = true,
 }) => {
   const {
     Section,
@@ -217,8 +241,13 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
     TextArea,
   } = Form
   const { Text, Paragraph } = Typography
-  const { typeTree, isError, isLoading } = useTypeTree()
-  const { humanType2List } = useHumanType2List()
+  const { typeTree, isError, isLoading } = useTypeTree(partitionEnabled)
+  const { humanType2List } = useHumanType2List(partitionEnabled)
+  const resolvedHumanType2 = resolveTemplateHumanType2Field(
+    values?.human_type2,
+    humanType2List,
+  )
+  const showPlainHumanType2 = plainHumanType2 ?? resolvedHumanType2.plainHumanType2
   const humanType2Options = useMemo(() => {
     const options = humanType2List.map((type) => ({ value: type.id, label: type.name }))
     const current = values?.human_type2
@@ -267,17 +296,10 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
         label="互动设置"
       />
       <Input field="dynamic" label="粉丝动态" style={{ width: '100%', maxWidth: 464 }} />
-      <Form.Select
-        field="uploader"
-        label="上传插件"
-        initValue={values.uploader ?? 'biliup-rs'}
-        style={{ width: '100%', maxWidth: 250 }}
-        showClear
-      >
-        <Form.Select.Option value="bili_web">bili_web</Form.Select.Option>
-        <Form.Select.Option value="biliup-rs">biliup-rs</Form.Select.Option>
-        <Form.Select.Option value="Noop">Noop</Form.Select.Option>
-      </Form.Select>
+      <Switch field="watermark" label="添加水印" />
+      <Switch field="recreate" label="允许二创" />
+      <Switch field="space_hidden" label="在个人空间-投稿中隐藏" />
+      <Switch field="no_upload" label="不上传（Noop）" />
       <Switch field="is_only_self" label="仅自己可见" />
       <Form.Switch field="charging_pay" label="开启充电面板" />
       <ArrayField field="credits">
@@ -314,6 +336,7 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
     </>
   )
   const [isOpen, setOpen] = useState(false)
+  const [titleTimeHintOpen, setTitleTimeHintOpen] = useState(false)
   const { biliUsers } = useBiliUsers()
   const list = biliUsers?.map(item => {
     return {
@@ -391,6 +414,20 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
   const daysRef = useRef(selectedDays)
   const hoursRef = useRef(selectedHours)
   const minutesRef = useRef(selectedMinutes)
+  // 长按按键时输入事件会连续触发，标签超限提醒按类型去重并节流，避免通知刷屏
+  const tagWarningAtRef = useRef({ count: 0, input: 0 })
+  const warnTagLimit = (kind: 'count' | 'input', content: string) => {
+    const now = Date.now()
+    if (now - tagWarningAtRef.current[kind] < 1500) return
+    tagWarningAtRef.current[kind] = now
+    Notification.warning({
+      id: `template-tag-${kind}-warning`,
+      title: '标签输入错误',
+      position: 'top',
+      content,
+      duration: 3,
+    })
+  }
 
   const commitWheelDelay = (patch: { days?: number; hours?: number; minutes?: number }) => {
     const next = applyDtimeWheelChange(
@@ -411,17 +448,17 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
     <>
       <Section text={'基本信息'}>
         <Input
-          rules={[{ required: true }]}
+          rules={[{ required: true, message: '请输入模板名称' }]}
           field="template_name"
           label="模板名称"
           style={{ width: '100%', maxWidth: 464 }}
         />
         {accountField ?? (
           <Form.Select
-            rules={[{ required: true }]}
+            rules={[{ required: true, message: '请选择投稿账号' }]}
             field="user_cookie"
             label={{ text: '投稿账号' }}
-            style={{ width: '100%', maxWidth: 176 }}
+            style={{ width: '100%', maxWidth: 272 }}
             optionList={accountOptions}
           />
         )}
@@ -429,16 +466,48 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
       <Section text={'基本设置'}>
         <Input
           field="title"
-          label="视频标题"
+          label="稿件标题"
           style={{ width: '100%', maxWidth: 464 }}
-          placeholder="稿件标题"
+          placeholder="请输入稿件标题"
           extraText={
             <div style={{ fontSize: 14 }}>
-              {'\u007B'}streamer{'\u007D'}: 录播备注
+              {'\u007B'}streamer{'\u007D'}：录播备注
               <br />
-              {'\u007B'}title{'\u007D'}: 直播标题
+              {'\u007B'}title{'\u007D'}：直播标题
               <br />
-              %Y-%m-%d %H_%M_%S: 开始录制时的 年-月-日 时_分_秒
+              %Y-%m-%d %H_%M_%S：开始录制时的 年-月-日 时_分_秒 (
+              <Tooltip
+                trigger="custom"
+                visible={titleTimeHintOpen}
+                content={
+                  <div>
+                    支持strftime格式
+                    <br />
+                    时间使用服务器时区
+                  </div>
+                }
+              >
+                <span
+                  role="button"
+                  tabIndex={0}
+                  aria-label="标题时间格式说明"
+                  style={{ textDecoration: 'underline', cursor: 'help' }}
+                  onMouseEnter={() => setTitleTimeHintOpen(true)}
+                  onMouseLeave={() => setTitleTimeHintOpen(false)}
+                  onClick={() => setTitleTimeHintOpen(true)}
+                  onFocus={() => setTitleTimeHintOpen(true)}
+                  onBlur={() => setTitleTimeHintOpen(false)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      setTitleTimeHintOpen(true)
+                    }
+                  }}
+                >
+                  ?
+                </span>
+              </Tooltip>
+              )
             </div>
           }
         />
@@ -450,7 +519,7 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
             field="copyright_source"
             label="转载来源"
             style={{ width: '100%', maxWidth: 560 }}
-            placeholder="转载视频请注明来源；留空时将提交直播间地址"
+            placeholder="转载视频请注明来源，留空时将提交直播链接"
           />
         ) : null}
         {plainTid ? (
@@ -460,28 +529,40 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
             style={{ width: '100%', maxWidth: 272 }}
             placeholder="投稿分区 tid"
             extraText="本机没有可用的 B 站账号，拉不到分区列表，请直接填分区 ID"
-            rules={[{ required: true }]}
+            rules={[{ required: true, message: '请输入分区 ID' }]}
           />
         ) : (
           <Cascader
             field="tid"
             label="分区"
+            className={styles.templateCascader}
             style={{ width: '100%', maxWidth: 272 }}
             treeData={treeData}
             placeholder="投稿分区"
             dropdownStyle={{ maxWidth: 670 }}
-            rules={[{ required: true }]}
+            dropdownClassName={styles.templateCascaderDropdown}
+            rules={[{ required: true, message: '请选择分区' }]}
           />
         )}
-        <Form.Select
-          field="human_type2"
-          label="新版分区"
-          style={{ width: '100%', maxWidth: 272 }}
-          placeholder="可不选"
-          showClear
-          optionList={humanType2Options}
-          emptyContent="暂无新版分区数据"
-        />
+        {showPlainHumanType2 ? (
+          <InputNumber
+            field="human_type2"
+            label="新版分区 ID"
+            style={{ width: '100%', maxWidth: 272 }}
+            placeholder="可选，新版投稿分区 human_type2"
+            extraText="可选，本机没有可用的 B 站账号，拉不到分区列表，请直接填新版分区 ID"
+          />
+        ) : (
+          <Form.Select
+            field="human_type2"
+            label="新版分区"
+            style={{ width: '100%', maxWidth: 272 }}
+            placeholder="可选，新版投稿分区"
+            showClear
+            optionList={humanType2Options}
+            emptyContent="暂无新版分区数据"
+          />
+        )}
         <TagInput
           className={styles.tagInput}
           max={MAX_TAGS}
@@ -491,9 +572,9 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
           allowDuplicates={false}
           addOnBlur={true}
           separator=","
-          placeholder="可用英文逗号分隔以批量输入标签，失焦/Enter 以保存"
+          placeholder="可用英文逗号分隔以批量输入标签，失焦/Enter键以保存"
           style={{ width: '100%', maxWidth: 560 }}
-          rules={[{ required: true, message: 'Tag不能为空' }]}
+          rules={[{ required: true, message: '标签不能为空' }]}
           renderTagItem={(value, index, onClose) => {
             const isTopic =
               Boolean(values?.topic_name) && value === values.topic_name
@@ -532,20 +613,10 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
             }
           }}
           onExceed={v => {
-            Notification.warning({
-              title: '标签输入错误',
-              position: 'top',
-              content: `标签数量不能超过${MAX_TAGS}个`,
-              duration: 3,
-            })
+            warnTagLimit('count', `标签数量不能超过${MAX_TAGS}个`)
           }}
           onInputExceed={v => {
-            Notification.warning({
-              title: '标签输入错误',
-              position: 'top',
-              content: `单个标签字数不能超过${MAX_TAG_CHARS}`,
-              duration: 3,
-            })
+            warnTagLimit('input', `单个标签字数不能超过${MAX_TAG_CHARS}字`)
           }}
         />
         <Form.Slot label="参与话题">
@@ -599,7 +670,7 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
         <Switch
           field="isScheduled"
           label="定时发布"
-          extraText="以直播场次开播日期为基准；距设定时间不足 5 分钟时改为立即发布"
+          extraText="以开始录制时的日期为基准，上传完成后距设定时间不足 5 分钟时将改为立即发布"
           onChange={checked => {
             if (checked) {
               // 打开定时自动关闭延迟
@@ -687,7 +758,7 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
         <Switch
           field="isDtime"
           label="延迟发布"
-          extraText="当前+5分钟 ≤ 可选时间 ≤ 当前+15天，转载稿件撞车判定以过审发布时间为准。上传速度不佳的机器请谨慎开启，或设置更大的延迟时间。"
+          extraText="以上传完成的时间为基准设置延迟，建议预留足够的时间给 B 站转码和审核"
           onChange={checked => {
             if (checked) {
               // 打开延迟自动关闭定时
@@ -708,7 +779,7 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
             className={styles.wheelScrollList}
             data-scrollbars="off"
             style={scrollStyle}
-            header={'延迟时间'}
+            header={'延迟发布时间'}
             footer={
               <Button
                 size="small"
@@ -717,7 +788,7 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
                   const committed = commitWheelDelay({})
                   Notification.success({
                     title: '保存成功',
-                    content: `延迟时间：${formatDelayDuration(committed.days, committed.hours, committed.minutes)}`,
+                    content: `延迟发布：${formatDelayDuration(committed.days, committed.hours, committed.minutes)}`,
                     duration: 3,
                     position: 'top',
                   })

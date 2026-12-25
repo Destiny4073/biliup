@@ -21,7 +21,7 @@ import useSWR from 'swr'
 import { useRouter } from 'next/navigation'
 import UserList from '../../ui/UserList'
 import useSWRMutation from 'swr/mutation'
-import { useBiliUsers, useTidNames } from '../../lib/use-streamers'
+import { useBiliUsers, useHumanType2List, useTidNames } from '../../lib/use-streamers'
 import PageHeader from '../components/PageHeader'
 import { pairLabel, pairPeer, useMe } from '../../lib/use-me'
 import dc from '@/app/ui/data-card.module.scss'
@@ -41,12 +41,16 @@ export default function UploadManager() {
     '/v1/upload/streamers',
     fetcher
   )
-  const { biliUsers } = useBiliUsers()
-  // 分区名来自 /bili/archive/pre，与投稿表单的分区选择器同一张表；拿不到时卡片只显示 tid
-  const tidNames = useTidNames()
   const { me, can } = useMe()
   const canManageAccounts = can('account.manage')
   const canEditTemplates = can('template.edit')
+  const { biliUsers } = useBiliUsers()
+  // 分区名来自 /bili/archive/pre，与投稿表单的分区选择器同一张表；拿不到时卡片只显示 tid。
+  // 能读取账号列表时等有账号后再请求：首次使用没有账号时提前请求会失败并被 SWR 缓存，
+  // 录入账号后立刻新建模板会先看到缓存里的分区加载失败，直到后台重试成功
+  const partitionReady = !canEditTemplates || biliUsers.length > 0
+  const tidNames = useTidNames(partitionReady)
+  const { humanType2List } = useHumanType2List(partitionReady)
   const canSubmit = can('upload.submit')
   // 本机加入了控制面时，控制面下发的投稿模板只读（后端对它们的改删返回 409）
   const fleet = me?.fleet_node
@@ -240,6 +244,10 @@ export default function UploadManager() {
             {templates.map((item) => {
               const paired = !!pair && pairedIds.has(item.id)
               const tid = tidNames.get(item.tid)
+              const humanType2 =
+                item.human_type2 != null
+                  ? humanType2List.find((type) => type.id === item.human_type2)
+                  : undefined
               return (
                 <TemplateCard
                   key={item.id}
@@ -252,12 +260,16 @@ export default function UploadManager() {
                       : undefined
                   }
                   tidName={tid?.name}
-                  tidHint={[
-                    tid ? `投稿分区：${tid.path}` : '投稿分区 tid',
-                    item.human_type2 ? `新版分区 ${item.human_type2}` : null,
-                  ]
-                    .filter(Boolean)
-                    .join('；')}
+                  humanType2Name={humanType2?.name}
+                  tidHint={
+                    item.human_type2 != null
+                      ? humanType2
+                        ? `新版分区：${humanType2.name}`
+                        : `新版分区 ${item.human_type2}`
+                      : tid
+                        ? `投稿分区：${tid.path}`
+                        : '投稿分区 tid'
+                  }
                   canSubmit={canSubmit}
                   canEdit={canEditTemplates}
                   managed={managedIds.has(item.id)}

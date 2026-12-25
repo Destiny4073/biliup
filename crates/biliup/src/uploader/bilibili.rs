@@ -67,6 +67,21 @@ pub struct Studio {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creation_statement: Option<CreationStatement>,
 
+    /// 添加水印；None 时不提交该键
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<Watermark>,
+
+    /// 允许二创：1 允许 / -1 不允许；None 时不提交该键
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recreate: Option<i8>,
+
+    /// 在个人空间-投稿中隐藏：1 隐藏 / 2 显示；None 时不提交该键
+    #[cfg_attr(feature = "cli", clap(skip))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_hidden: Option<u8>,
+
     /// 视频封面
     #[cfg_attr(feature = "cli", clap(long, default_value_t))]
     #[serde(default)]
@@ -196,6 +211,12 @@ pub struct Studio {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct CreationStatement {
     pub id: i32,
+}
+
+/// 新版投稿页的「添加水印」开关。
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Watermark {
+    pub state: u8,
 }
 
 /// 新版投稿页的「参与话题」来源信息。
@@ -1781,7 +1802,7 @@ mod vid_and_cookie_tests {
 
 #[cfg(test)]
 mod studio_creation_statement_tests {
-    use super::{CreationStatement, Studio, TopicDetail};
+    use super::{CreationStatement, Studio, TopicDetail, Watermark};
     use serde_json::{Value, json};
 
     fn base_studio_json() -> Value {
@@ -1801,6 +1822,9 @@ mod studio_creation_statement_tests {
     fn studio_json_omits_creation_statement_and_empty_source_when_unset() {
         let studio: Studio = serde_json::from_value(base_studio_json()).unwrap();
         assert!(studio.creation_statement.is_none());
+        assert!(studio.watermark.is_none());
+        assert!(studio.recreate.is_none());
+        assert!(studio.space_hidden.is_none());
         assert!(studio.human_type2.is_none());
         assert!(studio.topic_id.is_none());
         assert!(studio.topic_name.is_none());
@@ -1813,7 +1837,16 @@ mod studio_creation_statement_tests {
         assert!(value.get("human_type2").is_none());
         assert!(value.get("source").is_none());
         assert!(value.get("tid_v2").is_none());
-        for key in ["topic_id", "topic_name", "topic_from", "topic_detail", "mission_id"] {
+        for key in [
+            "watermark",
+            "recreate",
+            "space_hidden",
+            "topic_id",
+            "topic_name",
+            "topic_from",
+            "topic_detail",
+            "mission_id",
+        ] {
             assert!(value.get(key).is_none(), "unset {key} must not appear in JSON: {value}");
         }
     }
@@ -1833,6 +1866,22 @@ mod studio_creation_statement_tests {
         assert_eq!(value["tid"], 95);
         assert_eq!(value["source"], "https://b23.tv/abc");
         assert_eq!(value["copyright"], 3);
+    }
+
+    #[test]
+    fn studio_json_serializes_watermark_recreate_and_space_hidden() {
+        let mut raw = base_studio_json();
+        raw["watermark"] = json!({"state": 1});
+        raw["recreate"] = json!(-1);
+        raw["space_hidden"] = json!(2);
+        let studio: Studio = serde_json::from_value(raw).unwrap();
+        assert_eq!(studio.watermark, Some(Watermark { state: 1 }));
+        assert_eq!(studio.recreate, Some(-1));
+        assert_eq!(studio.space_hidden, Some(2));
+        let value = serde_json::to_value(&studio).unwrap();
+        assert_eq!(value["watermark"]["state"], 1);
+        assert_eq!(value["recreate"], -1);
+        assert_eq!(value["space_hidden"], 2);
     }
 
     #[test]

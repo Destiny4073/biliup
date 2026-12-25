@@ -18,7 +18,7 @@ use super::wire::SkipReason;
 use crate::server::common::upload::{
     UploadContext, build_studio, edit_to_bilibili, execute_postprocessor,
     initialize_upload_context, pipeline_upload_videos, submit_to_bilibili,
-    upload_single_file_with_progress,
+    template_delay_seconds, upload_single_file_with_progress,
 };
 use crate::server::common::util::FileValidator;
 use crate::server::core::downloader::SegmentInfo;
@@ -786,8 +786,13 @@ impl Session {
                 let studio =
                     build_studio(upload_config, &context.bilibili, videos, &recorder).await?;
                 let submit_api = ctx.config().submit_api.clone();
-                let ret =
-                    submit_to_bilibili(&context.bilibili, &studio, submit_api.as_deref()).await?;
+                let ret = submit_to_bilibili(
+                    &context.bilibili,
+                    &studio,
+                    submit_api.as_deref(),
+                    template_delay_seconds(upload_config),
+                )
+                .await?;
                 Ok(archive_id(&ret))
             }
             #[cfg(test)]

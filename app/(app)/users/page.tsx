@@ -206,7 +206,7 @@ function UserDialog({
           />
         )}
         {dialog.kind !== 'password' && (
-          <Form.RadioGroup field="role" label="角色" direction="vertical" rules={[{ required: true }]}>
+          <Form.RadioGroup field="role" label="角色" direction="vertical" rules={[{ required: true, message: '请选择角色' }]}>
             <RoleOptions roles={roles} />
           </Form.RadioGroup>
         )}

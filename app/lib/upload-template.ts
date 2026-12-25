@@ -24,9 +24,15 @@ export function statementLabel(template: {
   return CREATION_STATEMENT_OPTIONS.find((item) => item.value === id)?.label ?? '内容无需标注'
 }
 
+/** 旧模板 uploader 值为 Noop（忽略大小写和首尾空格）时视为开启「不上传」 */
+export function isNoUploadUploader(uploader: unknown): boolean {
+  return typeof uploader === 'string' && uploader.trim().toLowerCase() === 'noop'
+}
+
 /** 新建模板时创作声明相关的表单默认值：默认「内容为转载」 */
 export function templateFormDefaults() {
   return {
+    no_upload: false,
     isDtime: false,
     isScheduled: false,
     dtime: null as number | null,
@@ -37,6 +43,10 @@ export function templateFormDefaults() {
     copyright: 2,
     creation_statement_id: null as number | null,
     no_reprint: 0,
+    watermark: false,
+    recreate: false,
+    space_hidden: false,
+    human_type2: null as number | null,
     topic_id: null as number | null,
     topic_name: null as string | null,
     mission_id: null as number | null,
@@ -48,8 +58,13 @@ export function templateFormDefaults() {
 
 /** 已有模板（含老版本模板）→ 创作声明表单回显值 */
 export function templateToFormValues(data: {
+  uploader?: string | null
   copyright?: number | null
   creation_statement_id?: number | null
+  watermark?: number | null
+  recreate?: number | null
+  space_hidden?: number | null
+  human_type2?: number | null
   topic_id?: number | null
   topic_name?: string | null
   mission_id?: number | null
@@ -67,6 +82,8 @@ export function templateToFormValues(data: {
     data.copyright === 1 ? 1 : data.copyright === 3 ? 3 : 2
   const isScheduled = data.schedule_day != null
   return {
+    // 旧版上传插件字段自动换算：Noop → 开；空值或其它值（含 bili_web/biliup-rs）→ 关
+    no_upload: isNoUploadUploader(data.uploader),
     // 固定定时与延迟发布互斥；旧模板只有 dtime 时回显为延迟发布
     isScheduled,
     isDtime: !isScheduled && Boolean(data.dtime),
@@ -80,6 +97,11 @@ export function templateToFormValues(data: {
     creation_statement_id:
       copyright === 2 ? null : (data.creation_statement_id ?? null),
     no_reprint: copyright === 1 ? 1 : 0,
+    // 老模板新字段为空时按 B 站默认值显示：水印关、空间隐藏关、允许二创关
+    watermark: data.watermark === 1,
+    recreate: data.recreate === 1,
+    space_hidden: data.space_hidden === 1,
+    human_type2: data.human_type2 ?? null,
     topic_id: data.topic_id ?? null,
     topic_name: data.topic_name ?? null,
     mission_id: data.mission_id ?? null,
@@ -100,6 +122,9 @@ export function templateFormPayload(values: Record<string, any>) {
     rawStatement === undefined || rawStatement === null || rawStatement === ''
       ? null
       : Number(rawStatement)
+  const rawHuman = values.human_type2
+  const humanType2 =
+    rawHuman === undefined || rawHuman === null || rawHuman === '' ? null : Number(rawHuman)
   const rawTopic = values.topic_id
   const topicId =
     rawTopic === undefined || rawTopic === null || rawTopic === '' ? null : Number(rawTopic)
@@ -131,6 +156,8 @@ export function templateFormPayload(values: Record<string, any>) {
     return Math.min(max, Math.max(min, Math.floor(value)))
   }
   return {
+    // 「不上传」开关：开 → Noop；关 → 清空 uploader（非 Noop，正常上传）
+    uploader: values.no_upload ? 'Noop' : null,
     // 定时发布 / 延迟发布互斥；定时优先
     dtime: delayed ? (values.dtime ?? null) : null,
     schedule_day: scheduled ? clampInt(values.schedule_day, 0, 0, 13) : null,
@@ -141,6 +168,10 @@ export function templateFormPayload(values: Record<string, any>) {
     no_reprint: copyright === 1 ? 1 : 0,
     copyright_source: isReprint ? (values.copyright_source ?? '') : '',
     creation_statement_id: isReprint ? null : statement,
+    watermark: values.watermark ? 1 : 0,
+    recreate: values.recreate ? 1 : -1,
+    space_hidden: values.space_hidden ? 1 : 2,
+    human_type2: humanType2,
     topic_id: topicId,
     topic_name: topicName,
     mission_id: missionId,

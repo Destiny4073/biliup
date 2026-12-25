@@ -356,6 +356,9 @@ fn to_upload_streamer_insert(
         season_name: streamer.season_name.clone(),
         no_disturbance: streamer.no_disturbance,
         creation_statement_id: streamer.creation_statement_id,
+        watermark: streamer.watermark,
+        recreate: streamer.recreate,
+        space_hidden: streamer.space_hidden,
         copyright: streamer.copyright,
         copyright_source: streamer.copyright_source.clone(),
         cover_path: streamer
@@ -410,6 +413,9 @@ fn has_upload_config(streamer: &StreamerConfig) -> bool {
         || streamer.season_name.is_some()
         || streamer.no_disturbance.is_some()
         || streamer.creation_statement_id.is_some()
+        || streamer.watermark.is_some()
+        || streamer.recreate.is_some()
+        || streamer.space_hidden.is_some()
         || streamer.copyright.is_some()
         || streamer.copyright_source.is_some()
         || streamer.cover_path.is_some()
@@ -536,6 +542,9 @@ mod template_creation_config_tests {
             tid: Some(95),
             human_type2: Some(1001),
             creation_statement_id: Some(1),
+            watermark: Some(1),
+            recreate: Some(-1),
+            space_hidden: Some(2),
             topic_id: Some(1338178),
             topic_name: Some("一起玩原神".into()),
             mission_id: Some(4076381),
@@ -553,6 +562,9 @@ mod template_creation_config_tests {
         assert_eq!(insert.tid, Some(95));
         assert_eq!(insert.human_type2, Some(1001));
         assert_eq!(insert.creation_statement_id, Some(1));
+        assert_eq!(insert.watermark, Some(1));
+        assert_eq!(insert.recreate, Some(-1));
+        assert_eq!(insert.space_hidden, Some(2));
         assert_eq!(insert.topic_id, Some(1338178));
         assert_eq!(insert.topic_name.as_deref(), Some("一起玩原神"));
         assert_eq!(insert.mission_id, Some(4076381));

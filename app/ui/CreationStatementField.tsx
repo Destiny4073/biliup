@@ -84,9 +84,10 @@ export default function CreationStatementField() {
     .join(' ')
 
   return (
+    // 不设高度上限，选项和底部授权声明有多少显示多少（不传会回落到 Semi 默认 270px）
     <Select
-      style={{ width: '100%', maxWidth: 464 }}
-      maxHeight={320}
+      style={{ width: '100%', maxWidth: 272 }}
+      maxHeight={9999}
       value={selectedValue === null ? undefined : selectedValue}
       placeholder={isSelfMade ? selfMadeLabel : '内容无需标注'}
       optionList={options}
