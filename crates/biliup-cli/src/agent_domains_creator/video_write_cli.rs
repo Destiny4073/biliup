@@ -27,7 +27,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_TITLE_CHARS: usize = 80;
-const MAX_TAGS_COUNT: usize = 12;
+/// 与投稿模板、切片发布共用同一个 B 站标签上限
+const MAX_TAGS_COUNT: usize = crate::server::workbench::clips::publish::MAX_TAGS;
 const MAX_TAG_CHARS: usize = 20;
 const MAX_COVER_BYTES: u64 = 20 * 1024 * 1024;
 const LEDGER_MAX_ENTRIES: usize = 500;
@@ -141,7 +142,7 @@ pub enum VideoWriteAction {
         /// 稿件 BV 或 av 号
         vid: Vid,
     },
-    /// 投稿前预检（标题 ≤80 字、分区、标签 ≤12 个、定时 >4h、封面/视频可读性、重复投稿检查）
+    /// 投稿前预检（标题 ≤80 字、分区、标签 ≤10 个、定时 >5 分钟、封面/视频可读性、重复投稿检查）
     Precheck {
         /// 待检视频文件路径
         #[arg()]
@@ -1478,7 +1479,7 @@ pub fn precheck_studio(
         });
     }
 
-    // 3. 标签（≤ 12 个，单个 ≤ 20 字符）
+    // 3. 标签（≤ 10 个，单个 ≤ 20 字符）
     let tags: Vec<&str> = studio
         .tag
         .split([',', '，'])
@@ -2237,12 +2238,18 @@ mod tests {
         assert!(!report.valid);
         assert!(report.errors.iter().any(|e| e.contains("80")));
 
-        // 2. 13 tags fails
-        let thirteen_tags = (1..=13).map(|i| format!("t{i}")).collect::<Vec<_>>().join(",");
-        let studio = make_studio("正常标题", 171, &thirteen_tags);
+        // 2. 超过上限的标签数 fails（上限与切片投稿共用的 `MAX_TAGS_COUNT`）
+        let too_many_tags = (1..=MAX_TAGS_COUNT + 1)
+            .map(|i| format!("t{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let studio = make_studio("正常标题", 171, &too_many_tags);
         let report = precheck_studio(&studio, std::slice::from_ref(&video), 1_700_000_000, None, None);
         assert!(!report.valid);
-        assert!(report.errors.iter().any(|e| e.contains("12")));
+        assert!(report
+            .errors
+            .iter()
+            .any(|e| e.contains(&MAX_TAGS_COUNT.to_string())));
 
         // 3. Missing video file & reprint without source fail
         let mut studio = make_studio("转载测试", 171, "搬运");

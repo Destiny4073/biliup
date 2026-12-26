@@ -8,6 +8,7 @@ use crate::server::errors::{AppError, AppResult};
 use crate::server::infrastructure::models::upload_streamer::{
     InsertUploadStreamer, UploadStreamer,
 };
+use crate::server::workbench::clips::publish::MAX_TAGS;
 use biliup::uploader::bilibili::Studio;
 use clap::{Args, Subcommand, ValueEnum};
 use error_stack::{Report, bail};
@@ -77,7 +78,7 @@ pub struct TemplateFieldsArgs {
     /// 固定定时发布：时区偏移（相对 UTC 的分钟数，UTC+8 = 480）
     #[arg(long)]
     pub schedule_utc_offset: Option<i16>,
-    /// 逗号分隔标签列表（最多 12 个）
+    /// 逗号分隔标签列表（最多 10 个）
     #[arg(long)]
     pub tag: Option<String>,
     /// 杜比音效（0/1）
@@ -569,9 +570,9 @@ fn apply_fields_to_insert(
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
-        if tags.len() > 12 {
+        if tags.len() > MAX_TAGS {
             bail!(AppError::Custom(format!(
-                "[INVALID_ARGUMENT] 标签数量超过 B 站 12 个上限（当前 {} 个）",
+                "[INVALID_ARGUMENT] 标签数量超过 B 站 {MAX_TAGS} 个上限（当前 {} 个）",
                 tags.len()
             )));
         }

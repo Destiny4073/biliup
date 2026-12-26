@@ -1311,9 +1311,16 @@ streamers:
         .unwrap();
         assert!(Config::load(&bad_mosaic).is_err());
     }
-#[test]
+
+    #[test]
     fn streamer_config_round_trips_creation_statement_id() {
-        let raw = r#"{"url":["https://example.com"],"tid":95,"human_type2":1001,"creation_statement_id":1,"watermark":1,"recreate":-1,"space_hidden":2,"topic_id":1338178,"topic_name":"一起玩原神","mission_id":4076381,"schedule_day":1,"schedule_hour":15,"schedule_minute":30,"schedule_utc_offset":480,"tags":["a"]}"#;
+        let raw = concat!(
+            r#"{"url":["https://example.com"],"tid":95,"human_type2":1001,"#,
+            r#""creation_statement_id":1,"watermark":1,"recreate":-1,"space_hidden":2,"#,
+            r#""topic_id":1338178,"topic_name":"一起玩原神","mission_id":4076381,"#,
+            r#""schedule_day":1,"schedule_hour":15,"schedule_minute":30,"schedule_utc_offset":480,"#,
+            r#""tags":["a"]}"#
+        );
         let cfg: StreamerConfig = serde_json::from_str(raw).unwrap();
         assert_eq!(cfg.tid, Some(95));
         assert_eq!(cfg.human_type2, Some(1001));
