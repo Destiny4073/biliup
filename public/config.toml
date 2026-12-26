@@ -58,8 +58,6 @@ check_sourcecode = 15
 
 
 ######### 各平台录播设置 #########
-### 使用直播间封面作为投稿封面。此封面优先级低于单个主播指定的自定义封面。（目前支持bilibili,twitch,youtube。直播封面将会保存于cover文件夹下，上传后自动删除）
-#use_live_cover = true
 
 #------斗鱼------#
 ### 如遇到斗鱼录制卡顿可以尝试切换线路。
@@ -248,7 +246,6 @@ dynamic = "#空间动态#"
 #uploader = "biliup-rs"  ### 覆盖全局默认上传插件，Noop为不上传，但会执行后处理
 #filename_prefix = '{streamer}%Y-%m-%d %H_%M_%S{title}'  ### 覆盖全局自定义录播文件命名规则
 user_cookie = "cookies.json" ### 使用指定的账号上传
-#use_live_cover = true # 获取BILIBILI直播间封面并作为投稿封面。此封面优先级低于单个主播指定的自定义封面。
 tags = ["biliup", "视频标签"]
 #format = "mp4" ### 视频保存格式。设置 mp4 时，未配置下载插件或配置为 stream-gears 的主播会自动改用 ffmpeg 转封装；youtube不支持。
 #time_range: "[\"2025-03-26T16:00:00.000Z\",\"2025-03-27T15:59:59.000Z\"]" ### 录制时间范围 ISO 8601 格式的时间数组字符串

@@ -184,8 +184,6 @@ impl YoutubeLive {
                     download_url: selection.download_url,
                     backend: YtDlpBackend::YtDlp,
                     is_live: selection.is_live,
-                    use_live_cover: false,
-                    cover_url: (!selection.thumbnail.is_empty()).then_some(selection.thumbnail),
                     cookies_file: self.cookie_file.clone(),
                     prefer_vcodec: self.prefer_vcodec.clone(),
                     prefer_acodec: self.prefer_acodec.clone(),

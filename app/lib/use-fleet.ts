@@ -249,7 +249,6 @@ export interface FleetTemplate {
   schedule_utc_offset: number | null
   dolby: number | null
   hires: number | null
-  charging_pay: number | null
   no_reprint: number | null
   is_only_self: number | null
   uploader: string | null

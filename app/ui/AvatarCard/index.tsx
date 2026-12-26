@@ -13,7 +13,7 @@ interface ICardProps {
 
 const AvatarCard: React.FC<ICardProps> = ({ abbr, label, value, onRemove, url }): React.JSX.Element => (
   <div className={styles.components} key={label}>
-    <Avatar size="small" src={url}>
+    <Avatar size="small" src={url} imgAttr={{ referrerPolicy: 'no-referrer' }}>
       {abbr}
     </Avatar>
     <div className={styles.info}>

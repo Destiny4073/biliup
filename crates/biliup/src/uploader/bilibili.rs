@@ -177,9 +177,10 @@ pub struct Studio {
     #[serde(default)]
     pub is_only_self: Option<u8>,
 
-    /// 是否开启充电, 0-关闭 1-开启
+    /// 已停用：投稿请求不再提交 charging_pay 字段
     #[cfg_attr(feature = "cli", clap(long, default_value = "0"))]
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
+    #[builder(default)]
     pub charging_pay: u8,
 
     /// aid 要追加视频的 avid

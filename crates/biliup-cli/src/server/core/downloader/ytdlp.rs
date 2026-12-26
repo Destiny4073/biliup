@@ -43,10 +43,6 @@ pub struct DownloadConfig {
     pub backend: Backend,
     pub is_live: bool,
 
-    // 封面下载
-    pub use_live_cover: bool,
-    pub cover_url: Option<String>,
-
     // 认证与网络
     pub cookies_file: Option<PathBuf>,
     pub proxy: Option<String>,
@@ -82,8 +78,6 @@ impl Default for DownloadConfig {
             working_dir: PathBuf::from("."),
             backend: Backend::YtDlp,
             is_live: false,
-            use_live_cover: false,
-            cover_url: None,
             cookies_file: None,
             proxy: None,
             prefer_vcodec: None,
@@ -165,51 +159,10 @@ impl YouTubeDownloader {
         if *self.stop_tx.borrow() {
             return Ok(Vec::new());
         }
-        let cover_handle = self
-            .cfg
-            .use_live_cover
-            .then(|| self.spawn_cover_download())
-            .flatten();
-        let res = match self.cfg.backend {
+        match self.cfg.backend {
             Backend::YtArchive => self.run_ytarchive().await,
             Backend::YtDlp => self.run_ytdlp().await,
-        };
-        let paths = match res {
-            Ok(paths) => paths,
-            Err(err) => {
-                if let Some(handle) = cover_handle {
-                    handle.abort();
-                }
-                return Err(err);
-            }
-        };
-        if let Some(handle) = cover_handle {
-            if handle.is_finished() {
-                match handle.await {
-                    Ok(Ok(())) => info!("封面已下载"),
-                    other => warn!(?other, "封面下载未完成"),
-                }
-            } else if *self.stop_tx.borrow() {
-                handle.abort();
-            } else {
-                let mut stop_rx = self.stop_tx.subscribe();
-                let mut handle = handle;
-                tokio::select! {
-                    biased;
-                    () = wait_for_stop(&mut stop_rx) => {
-                        handle.abort();
-                        warn!("任务已停止，取消未完成的封面下载");
-                    }
-                    joined = timeout(Duration::from_secs(20), &mut handle) => {
-                        match joined {
-                            Ok(Ok(Ok(()))) => info!("封面已下载"),
-                            other => warn!(?other, "封面下载未完成"),
-                        }
-                    }
-                }
-            }
         }
-        Ok(paths)
     }
 
     pub async fn stop(&self) -> AppResult<()> {
@@ -454,62 +407,6 @@ impl YouTubeDownloader {
         }
         FileValidator::validate_completed_video(&output_path)?;
         Ok(vec![output_path])
-    }
-
-    fn spawn_cover_download(&self) -> Option<tokio::task::JoinHandle<AppResult<()>>> {
-        let url = self.cfg.cover_url.clone()?;
-        let proxy = self.cfg.proxy.clone();
-
-        let filename = self.cfg.filename.clone();
-        let working_dir = self.cfg.working_dir.clone();
-
-        let handle = tokio::spawn(async move {
-            fs::create_dir_all(&working_dir).await.ok();
-
-            let mut builder = biliup::http_client_builder().timeout(Duration::from_secs(15));
-            if let Some(proxy_url) = proxy.as_deref().map(str::trim).filter(|p| !p.is_empty())
-                && let Ok(reqwest_proxy) = reqwest::Proxy::all(proxy_url)
-            {
-                builder = builder.proxy(reqwest_proxy);
-            }
-            let client = builder.build().change_context(AppError::Unknown)?;
-
-            let resp = client
-                .get(&url)
-                .send()
-                .await
-                .change_context(AppError::Unknown)?;
-            if !resp.status().is_success() {
-                bail!(AppError::Custom(format!(
-                    "封面请求失败: HTTP {}",
-                    resp.status()
-                )));
-            }
-
-            let content_type = resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("image/jpeg")
-                .to_string();
-
-            let ext = if content_type.contains("png") {
-                "png"
-            } else if content_type.contains("webp") {
-                "webp"
-            } else {
-                "jpg"
-            };
-
-            let bytes = resp.bytes().await.change_context(AppError::Unknown)?;
-            let out = working_dir.join(format!("{}.{}", filename, ext));
-            fs::write(&out, &bytes)
-                .await
-                .change_context(AppError::Custom(format!("写入封面失败: {}", out.display())))?;
-            Ok(())
-        });
-
-        Some(handle)
     }
 }
 

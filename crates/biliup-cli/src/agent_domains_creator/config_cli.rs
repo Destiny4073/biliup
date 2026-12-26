@@ -535,7 +535,6 @@ const KNOWN_CONFIG_TOP_KEYS: &[&str] = &[
     "preview_max_minutes",
     "auto_clip",
     "auto_clip_after_live",
-    "use_live_cover",
     "douyu_cdn",
     "douyu_force_hs",
     "douyu_danmaku",

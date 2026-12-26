@@ -481,8 +481,6 @@ pub struct YtDlpOptions {
     pub download_url: Option<String>,
     pub backend: YtDlpBackend,
     pub is_live: bool,
-    pub use_live_cover: bool,
-    pub cover_url: Option<String>,
     pub cookies_file: Option<PathBuf>,
     pub prefer_vcodec: Option<String>,
     pub prefer_acodec: Option<String>,

@@ -4,6 +4,7 @@
 //! 被控制面移除过的机器另有 `/v1/node/revoked*`（恢复暂停中的原受管主播），归 `recording.control`。
 
 use crate::server::api::access::Caller;
+use crate::server::common::template_cover::MAX_TEMPLATE_SAVE_BYTES;
 use crate::server::api::fleet_alerts;
 use crate::server::api::fleet_config;
 use crate::server::api::fleet_ha;
@@ -18,7 +19,7 @@ use crate::server::fleet::store;
 use crate::server::fleet::ticket::JoinTicket;
 use crate::server::fleet::{net, now_ms};
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -70,11 +71,19 @@ pub fn router(controller: Arc<Controller>) -> Router<()> {
         .route("/v1/fleet/rooms/{id}/pause", post(fleet_rooms::pause_room))
         .route(
             "/v1/fleet/templates",
-            get(fleet_rooms::list_templates).post(fleet_rooms::create_template),
+            get(fleet_rooms::list_templates)
+                .post(fleet_rooms::create_template)
+                .layer(DefaultBodyLimit::max(MAX_TEMPLATE_SAVE_BYTES)),
         )
         .route(
             "/v1/fleet/templates/{id}",
-            put(fleet_rooms::update_template).delete(fleet_rooms::delete_template),
+            put(fleet_rooms::update_template)
+                .delete(fleet_rooms::delete_template)
+                .layer(DefaultBodyLimit::max(MAX_TEMPLATE_SAVE_BYTES)),
+        )
+        .route(
+            "/v1/fleet/templates/{id}/cover",
+            get(fleet_rooms::template_cover),
         )
         .route("/v1/fleet/accounts", get(fleet_rooms::list_accounts))
         .route(

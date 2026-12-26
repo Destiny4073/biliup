@@ -10,6 +10,7 @@
 
 pub mod queue;
 
+use crate::server::common::template_cover;
 use crate::server::common::upload::{desc_with_credits, resolve_source, studio_from_template};
 use crate::server::common::util::Recorder;
 use crate::server::infrastructure::connection_pool::ConnectionPool;
@@ -513,7 +514,7 @@ impl Archive {
                 .template
                 .cover_path
                 .as_deref()
-                .filter(|p| !p.trim().is_empty())
+                .filter(|p| !p.trim().is_empty() && !template_cover::is_live_cover(Some(p)))
             && let Err(problem) = validate_template_cover_syntax(cover_path)
         {
             return Some(problem);

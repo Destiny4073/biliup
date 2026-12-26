@@ -142,6 +142,8 @@ tid: number;
 	/** 参与话题名称 */
 	topic_name?: string | null;
 	cover_path: string;
+	/** 保存模板时随请求一起提交的待上传封面（base64），服务端按模板 id 命名保存 */
+	cover_upload?: { data: string };
 	title: string;
 	description: string;
 	dynamic: string;
@@ -170,8 +172,7 @@ tid: number;
 	up_selection_reply: number;
 	up_close_reply: number;
 	up_close_danmu: number;
-	charging_pay: number;
-	credits: Credit[];
+		credits: Credit[];
 	uploader: string | null;
 	extra_fields?: string;
 }

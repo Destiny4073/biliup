@@ -1,4 +1,5 @@
 use crate::server::common::downloaded::HookFile;
+use crate::server::common::template_cover;
 use crate::server::common::upload::{
     UploadContext, aid_from_submit, build_studio, complete_byte_stream, edit_to_bilibili,
     execute_postprocessor, initialize_upload_context, submit_to_bilibili, template_delay_seconds,
@@ -381,6 +382,10 @@ async fn run_upload_session(
     danmaku_client: Option<Arc<dyn DanmakuClient + Send + Sync>>,
     session: Arc<Mutex<SyncSession>>,
 ) -> AppResult<DownloadStatus> {
+    let recording_recorder = ctx.recorder(ctx.streamer_info().clone());
+    let resolved_upload_config =
+        template_cover::resolved_template(upload_config, &recording_recorder);
+    let upload_config = &resolved_upload_config;
     let upload_ctx =
         initialize_upload_context(&ctx.config(), ctx.stateless_client(), upload_config).await?;
     let total_size = align_file_size(download_config.file_size);

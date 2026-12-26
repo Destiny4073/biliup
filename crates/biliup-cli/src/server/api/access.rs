@@ -234,6 +234,7 @@ mod tests {
         ("POST", "/v1/upload/streamers"),
         ("GET", "/v1/upload/streamers/1"),
         ("DELETE", "/v1/upload/streamers/1"),
+        ("GET", "/v1/upload/streamers/1/cover"),
         ("GET", "/v1/users"),
         ("POST", "/v1/users"),
         ("GET", "/v1/users/1"),
@@ -327,6 +328,7 @@ mod tests {
             | ("DELETE", "/v1/sessions/1")
             | ("POST", "/v1/upload/streamers")
             | ("DELETE", "/v1/upload/streamers/1")
+            | ("GET", "/v1/upload/streamers/1/cover")
             | ("GET", "/v1/users")
             | ("GET", "/v1/users/1")
             | ("GET", "/bili/archive/pre")
@@ -426,6 +428,7 @@ mod tests {
             .route("/v1/sessions/{id}", delete(|| async { StatusCode::OK }))
             .route("/v1/upload/streamers", any())
             .route("/v1/upload/streamers/{id}", any())
+            .route("/v1/upload/streamers/{id}/cover", ok())
             .route("/v1/users", any())
             .route("/v1/users/{id}", any())
             .route("/v1/users/{id}/archives", ok())

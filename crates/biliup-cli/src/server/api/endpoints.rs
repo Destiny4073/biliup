@@ -3,6 +3,7 @@ use crate::server::api::live_preview::direct_capability;
 use crate::server::api::redact;
 use crate::server::auto_clip::runner::streamer_opted_in;
 use crate::server::common::recording_policy::{self, Rejection};
+use crate::server::common::template_cover;
 use crate::server::common::upload::{
     build_studio, submit_to_bilibili, template_delay_seconds, upload,
 };
@@ -521,33 +522,117 @@ async fn protect_template_fields(
     Ok(())
 }
 
+fn template_cover_error(message: String) -> Response {
+    let status = if message.contains("只支持") {
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    } else if message.contains("最大 5 MB") {
+        StatusCode::PAYLOAD_TOO_LARGE
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (status, message).into_response()
+}
+
 pub async fn add_upload_streamer_endpoint(
     caller: Caller,
     State(pool): State<ConnectionPool>,
-    Json(mut upload_streamer): Json<InsertUploadStreamer>,
+    Json(mut body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, Response> {
+    let cover_upload = template_cover::take_cover_upload(&mut body).map_err(template_cover_error)?;
+    let mut upload_streamer: InsertUploadStreamer = serde_json::from_value(body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("模板参数无效：{e}")).into_response())?;
+    if cover_upload.is_some() && !caller.subject.can_access(Field::TemplateCoverPath) {
+        return Err((StatusCode::FORBIDDEN, "没有修改模板封面的权限").into_response());
+    }
     protect_template_fields(&caller.subject, &pool, &mut upload_streamer).await?;
+    let prepared = match cover_upload.as_ref() {
+        Some(upload) => Some(
+            template_cover::prepare_cover_upload(upload)
+                .await
+                .map_err(template_cover_error)?,
+        ),
+        None => None,
+    };
     let response = if upload_streamer.id.is_none() {
-        template_view(
-            &caller.subject,
-            &pool,
-            &ormlite::Insert::insert(upload_streamer, &pool)
+        if prepared.is_some() {
+            upload_streamer.cover_path = None;
+        }
+        let inserted = ormlite::Insert::insert(upload_streamer, &pool)
+            .await
+            .change_context(AppError::Unknown)
+            .map_err(report_to_response)?;
+        if let Some(prepared) = prepared {
+            let stem = format!("tpl-{}", inserted.id);
+            let cover_path = match template_cover::save_template_cover(&stem, &prepared).await {
+                Ok(path) => path,
+                Err(message) => {
+                    let _ = sqlx::query("DELETE FROM uploadstreamers WHERE id = ?")
+                        .bind(inserted.id)
+                        .execute(&pool)
+                        .await;
+                    return Err(template_cover_error(message));
+                }
+            };
+            if let Err(error) = sqlx::query("UPDATE uploadstreamers SET cover_path = ? WHERE id = ?")
+                .bind(&cover_path)
+                .bind(inserted.id)
+                .execute(&pool)
                 .await
                 .change_context(AppError::Unknown)
-                .map_err(report_to_response)?,
-        )
-        .await?
+            {
+                let _ = sqlx::query("DELETE FROM uploadstreamers WHERE id = ?")
+                    .bind(inserted.id)
+                    .execute(&pool)
+                    .await;
+                let _ = template_cover::remove_template_cover_files(&stem).await;
+                return Err(report_to_response(error));
+            }
+            template_cover::remove_other_cover_variants(&stem, Some(&cover_path)).await;
+            let mut saved = inserted;
+            saved.cover_path = Some(cover_path);
+            template_view(&caller.subject, &pool, &saved).await?
+        } else {
+            template_view(&caller.subject, &pool, &inserted).await?
+        }
     } else {
-        template_view(
-            &caller.subject,
-            &pool,
-            &upload_streamer
-                .update_all_fields(&pool)
+        let id = upload_streamer.id.unwrap_or_default();
+        let existing: Option<(i64, Option<String>)> =
+            sqlx::query_as("SELECT id, cover_path FROM uploadstreamers WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&pool)
                 .await
                 .change_context(AppError::Unknown)
-                .map_err(report_to_response)?,
-        )
-        .await?
+                .map_err(report_to_response)?;
+        let Some((_, old_cover)) = existing else {
+            return Err((StatusCode::NOT_FOUND, "上传模板不存在").into_response());
+        };
+        let new_cover = if let Some(prepared) = prepared {
+            let stem = format!("tpl-{id}");
+            let path = template_cover::save_template_cover(&stem, &prepared)
+                .await
+                .map_err(template_cover_error)?;
+            upload_streamer.cover_path = Some(path.clone());
+            Some((stem, path))
+        } else {
+            None
+        };
+        let updated = match upload_streamer
+            .update_all_fields(&pool)
+            .await
+            .change_context(AppError::Unknown)
+        {
+            Ok(updated) => updated,
+            Err(error) => {
+                if let Some((stem, _)) = &new_cover {
+                    template_cover::remove_other_cover_variants(stem, old_cover.as_deref()).await;
+                }
+                return Err(report_to_response(error));
+            }
+        };
+        if let Some((stem, path)) = &new_cover {
+            template_cover::remove_other_cover_variants(stem, Some(path)).await;
+        }
+        template_view(&caller.subject, &pool, &updated).await?
     };
     Ok(Json(response))
 }
@@ -575,6 +660,14 @@ pub async fn delete_template_endpoint(
     State(pool): State<ConnectionPool>,
     Path(id): Path<i64>,
 ) -> Result<Json<()>, Response> {
+    let cover_path: Option<String> =
+        sqlx::query_scalar("SELECT cover_path FROM uploadstreamers WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&pool)
+            .await
+            .change_context(AppError::Unknown)
+            .map_err(report_to_response)?
+            .flatten();
     let deleted = sqlx::query(
         "DELETE FROM uploadstreamers WHERE id = ?1
            AND NOT EXISTS (SELECT 1 FROM livestreamers WHERE upload_streamers_id = ?1)",
@@ -586,6 +679,14 @@ pub async fn delete_template_endpoint(
     .map_err(report_to_response)?
     .rows_affected();
     if deleted > 0 {
+        let stem = format!("tpl-{id}");
+        let managed = ["jpg", "png"].iter().any(|ext| {
+            cover_path.as_deref()
+                == Some(format!("{}/{stem}.{ext}", template_cover::TEMPLATE_COVER_DIR).as_str())
+        });
+        if managed {
+            template_cover::remove_template_cover_files(&stem).await;
+        }
         return Ok(Json(()));
     }
     let in_use: i64 =
@@ -765,7 +866,7 @@ mod template_field_tests {
         // are submitted, while the hidden cover path remains null.
         let mut edit = template(Some(id), read["user_cookie"].as_str().unwrap(), "");
         edit.title = Some("changed title".into());
-        let written = add_upload_streamer_endpoint(operator(), State(pool.clone()), Json(edit))
+        let written = add_upload_streamer_endpoint(operator(), State(pool.clone()), Json(serde_json::to_value(edit).unwrap()))
             .await
             .unwrap()
             .0;
@@ -792,7 +893,7 @@ mod template_field_tests {
             .0;
         assert_eq!(read["user_cookie"], "account:current");
         let edit = template(Some(id), "account:current", "");
-        let written = add_upload_streamer_endpoint(operator(), State(pool.clone()), Json(edit))
+        let written = add_upload_streamer_endpoint(operator(), State(pool.clone()), Json(serde_json::to_value(edit).unwrap()))
             .await
             .unwrap()
             .0;

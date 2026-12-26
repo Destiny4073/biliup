@@ -1,6 +1,7 @@
 use crate::server::common::live_image::{spawn_avatar_download, spawn_cover_download};
 use crate::server::common::recording_policy;
 use crate::server::common::sync::SyncSession;
+use crate::server::common::template_cover;
 use crate::server::common::throughput::{RateMeter, Sampler};
 use crate::server::common::upload::UploaderMessage;
 use crate::server::common::util::FileValidator;
@@ -1157,16 +1158,18 @@ pub async fn start_download_workflow(
         ctx.live_streamer().url.clone(),
     );
 
+    // 只有绑定的上传模板配置了「直播间封面」（cover_path = @live）才下载这一场的封面，
+    // 其他模板和旧配置都不再触发无效下载。
+    let wants_live_cover = ctx
+        .upload_config()
+        .as_ref()
+        .is_some_and(|template| template_cover::is_live_cover(template.cover_path.as_deref()));
     tokio::spawn({
         let streamer_info = ctx.streamer_info();
         let live_cover_url = streamer_info.live_cover_path.clone();
         let format_filename = ctx.recorder(streamer_info.clone()).format_filename();
         let client = ctx.stateless_client().client.clone();
-        let enabled = ctx
-            .config()
-            .use_live_cover
-            .map(|u| u && !live_cover_url.is_empty())
-            .unwrap_or(false);
+        let enabled = wants_live_cover && !live_cover_url.is_empty();
         async move {
             cover_downloader::download_cover_with(
                 &live_cover_url,

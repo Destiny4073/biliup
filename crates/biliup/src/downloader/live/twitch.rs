@@ -468,8 +468,6 @@ impl TwitchVideosLive {
                     download_url: selection.download_url,
                     backend: super::YtDlpBackend::YtDlp,
                     is_live: false,
-                    use_live_cover: false,
-                    cover_url: (!selection.thumbnail.is_empty()).then_some(selection.thumbnail),
                     cookies_file: self.auth_cookie_file().await,
                     prefer_vcodec: None,
                     prefer_acodec: None,

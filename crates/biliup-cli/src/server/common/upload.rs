@@ -1,4 +1,5 @@
 use crate::UploadLine;
+use crate::server::common::template_cover;
 use crate::server::common::upload_observation::{
     FileObservation, NewTask, TaskGuard, TaskObservation, UploadLineMode,
 };
@@ -124,6 +125,12 @@ where
     F: FnMut(&SegmentInfo),
 {
     // 1. 初始化上传环境
+    // 模板封面若选了直播间封面，先按录像文件名找到开录时下载的本地文件；
+    // 必须在 recorder 的 filename_prefix 被改成标题模板之前解析。
+    let recording_recorder = ctx.recorder(ctx.streamer_info().clone());
+    let resolved_upload_config =
+        template_cover::resolved_template(upload_config, &recording_recorder);
+    let upload_config = &resolved_upload_config;
     // A session hook must still run when login fails. Initialize only when the
     // processed file list is ready to upload.
     let upload_context = tokio::sync::OnceCell::new();
@@ -1423,7 +1430,17 @@ pub(crate) fn studio_from_template(
             now_unix(),
         ))
         .copyright(copyright)
-        .cover(upload_config.cover_path.clone().unwrap_or_default())
+        .cover(
+            upload_config
+                .cover_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| {
+                    !value.is_empty() && *value != template_cover::LIVE_COVER_MARKER
+                })
+                .unwrap_or_default()
+                .to_string(),
+        )
         .dynamic(upload_config.dynamic.clone().unwrap_or_default())
         .source(source)
         .tag(upload_config.tags.join(","))
@@ -1443,7 +1460,6 @@ pub(crate) fn studio_from_template(
         .dolby(upload_config.dolby.unwrap_or_default())
         .lossless_music(upload_config.hires.unwrap_or(0))
         .no_reprint(no_reprint)
-        .charging_pay(upload_config.charging_pay.unwrap_or_default())
         .up_close_reply(upload_config.up_close_reply.unwrap_or_default())
         .up_selection_reply(upload_config.up_selection_reply.unwrap_or_default())
         .up_close_danmu(upload_config.up_close_danmu.unwrap_or_default())

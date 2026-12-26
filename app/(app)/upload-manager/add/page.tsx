@@ -15,6 +15,10 @@ import { SubmissionLock } from '@/app/lib/submission-lock'
 import { useBiliUsers, useHumanType2List, useTypeTree } from '@/app/lib/use-streamers'
 import { errorMessage } from '@/app/lib/use-fleet'
 import { templateFormDefaults, templateFormPayload } from '@/app/lib/upload-template'
+import {
+  finishPendingTemplateCover,
+  preparePendingTemplateCover,
+} from '@/app/ui/TemplateCoverField'
 
 export default function Add() {
   const { Paragraph } = Typography
@@ -49,29 +53,31 @@ export default function Add() {
       const values = await api.current?.validate()
       if (!values) return
       const template = templateFormPayload(values)
-      const studioEntity: StudioEntity = {
-        template_name: values.template_name,
-        user_cookie: values.user_cookie,
-        id: values.id,
-        tid: extractTidFromFormValue(values.tid),
-        ...template,
-        cover_path: values.cover_path ?? '',
-        title: values.title ?? '',
-        description: values.description ?? '',
-        dynamic: values.dynamic ?? '',
-        tags: values.tags ?? [],
-        dolby: values.sound?.includes('dolby') ? 1 : 0,
-        hires: values.sound?.includes('hires') ? 1 : 0,
-        up_selection_reply: values.interaction?.includes('up_selection_reply') ? 1 : 0,
-        up_close_reply: values.interaction?.includes('up_close_reply') ? 1 : 0,
-        up_close_danmu: values.interaction?.includes('up_close_danmu') ? 1 : 0,
-        charging_pay: values.charging_pay ? 1 : 0,
-        is_only_self: values.is_only_self ? 1 : 0,
-        credits: values.credits,
-        extra_fields: values.extra_fields ?? '',
-      }
       try {
+        const coverUpload = await preparePendingTemplateCover(values)
+        const studioEntity: StudioEntity = {
+          template_name: values.template_name,
+          user_cookie: values.user_cookie,
+          id: values.id,
+          tid: extractTidFromFormValue(values.tid),
+          ...template,
+          cover_path: values.cover_path ?? '',
+          ...(coverUpload ? { cover_upload: coverUpload } : {}),
+          title: values.title ?? '',
+          description: values.description ?? '',
+          dynamic: values.dynamic ?? '',
+          tags: values.tags ?? [],
+          dolby: values.sound?.includes('dolby') ? 1 : 0,
+          hires: values.sound?.includes('hires') ? 1 : 0,
+          up_selection_reply: values.interaction?.includes('up_selection_reply') ? 1 : 0,
+          up_close_reply: values.interaction?.includes('up_close_reply') ? 1 : 0,
+          up_close_danmu: values.interaction?.includes('up_close_danmu') ? 1 : 0,
+          is_only_self: values.is_only_self ? 1 : 0,
+          credits: values.credits,
+          extra_fields: values.extra_fields ?? '',
+        }
         await trigger(studioEntity)
+        finishPendingTemplateCover(api.current, values)
         Toast.success('创建成功')
         router.push('/upload-manager')
       } catch (e: unknown) {

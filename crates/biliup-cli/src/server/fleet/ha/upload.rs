@@ -779,6 +779,10 @@ impl Session {
         upload_config: &UploadStreamer,
         videos: Vec<Video>,
     ) -> AppResult<String> {
+        let recording_recorder = ctx.recorder(ctx.streamer_info().clone());
+        let resolved_upload_config =
+            crate::server::common::template_cover::resolved_template(upload_config, &recording_recorder);
+        let upload_config = &resolved_upload_config;
         let mut recorder = ctx.recorder(ctx.streamer_info().clone());
         recorder.filename_prefix = upload_config.title.clone();
         match self {

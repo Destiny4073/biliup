@@ -382,7 +382,12 @@ const OverrideModal: React.FC<TemplateModalProps> = ({ children, entity, initial
       value: item.value,
       label: (
         <span style={{ display: 'flex', alignItems: 'center' }}>
-          <Avatar size="extra-small" src={item.face} style={{ flexShrink: 0 }} />
+          <Avatar
+            size="extra-small"
+            src={item.face}
+            imgAttr={{ referrerPolicy: 'no-referrer' }}
+            style={{ flexShrink: 0 }}
+          />
           <span style={{ marginLeft: 8 }}>{item.name}</span>
         </span>
       ),

@@ -22,7 +22,7 @@ use tracing::{info, warn};
 /// 单张图片上限；封面 / 头像通常几十到几百 KB，超出的不缓存、不落盘、不转发
 pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
-/// 头像落盘目录，与 `use_live_cover` 的 `data/cover` 并列
+/// 头像落盘目录，与模板直播间封面的 `data/cover` 并列
 const AVATAR_DIR: &str = "data/avatar";
 const ROOM_COVER_DIR: &str = "data/room-cover";
 const COVER_TTL: Duration = Duration::from_secs(300);

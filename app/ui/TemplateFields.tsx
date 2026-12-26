@@ -29,6 +29,7 @@ import { MAX_TAG_CHARS, MAX_TAGS } from '../lib/upload-template'
 import { useBiliUsers, useHumanType2List, useTypeTree } from '../lib/use-streamers'
 import CreationStatementField from './CreationStatementField'
 import SeasonSelectField from './SeasonSelectField'
+import TemplateCoverField from './TemplateCoverField'
 import TopicSelectField from './TopicSelectField'
 import styles from './template-fields.module.scss'
 import { errorMessage } from '../lib/use-fleet'
@@ -215,6 +216,8 @@ type TemplateFieldsProps = FormFCChild<StudioEntity & { isDtime: boolean; isSche
   plainHumanType2?: boolean
   /** 是否允许请求分区树和新版分区列表；没有可用账号时传 false，避免必然失败的请求反复重试 */
   partitionEnabled?: boolean
+  /** 模板类型：Fleet 控制面模板的封面预览走 /v1/fleet/templates/{id}/cover */
+  templateScope?: 'local' | 'fleet'
 }
 
 const TemplateFields: React.FC<TemplateFieldsProps> = ({
@@ -225,6 +228,7 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
   plainTid,
   plainHumanType2,
   partitionEnabled = true,
+  templateScope = 'local',
 }) => {
   const {
     Section,
@@ -276,6 +280,9 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
   })
   const collapsed = (
     <>
+      <Switch field="watermark" label="添加水印" />
+      <Switch field="is_only_self" label="仅自己可见" />
+      <Switch field="recreate" label="允许二创" />
       <CheckboxGroup
         field="sound"
         options={[
@@ -295,13 +302,31 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
         direction="horizontal"
         label="互动设置"
       />
-      <Input field="dynamic" label="粉丝动态" style={{ width: '100%', maxWidth: 464 }} />
-      <Switch field="watermark" label="添加水印" />
-      <Switch field="recreate" label="允许二创" />
+      <Input field="dynamic" label="粉丝动态" style={{ width: '100%', maxWidth: 464 }} maxLength={233} />
       <Switch field="space_hidden" label="在个人空间-投稿中隐藏" />
+      <TextArea
+          style={{ width: '100%', maxWidth: 560 }}
+          field="extra_fields"
+          label="额外字段"
+          placeholder="Json格式，示例：{key: 'value'}"
+          autosize={{ minRows: 1 }}
+          showClear
+          rules={[
+            {
+              validator: (rule, value) => {
+                if (!value) return true;
+                try {
+                  JSON.parse(value);
+                  return true;
+                } catch (e) {
+                  return false;
+                }
+              },
+              message: '请输入正确的Json格式文本',
+            }
+          ]}
+        />
       <Switch field="no_upload" label="不上传（Noop）" />
-      <Switch field="is_only_self" label="仅自己可见" />
-      <Form.Switch field="charging_pay" label="开启充电面板" />
       <ArrayField field="credits">
         {({ add, arrayFields }) => (
           <Form.Section text="简介@替换">
@@ -343,7 +368,12 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
       value: item.value,
       label: (
         <span style={{ display: 'flex', alignItems: 'center' }}>
-          <Avatar size="extra-small" src={item.face} style={{ flexShrink: 0 }} />
+          <Avatar
+            size="extra-small"
+            src={item.face}
+            imgAttr={{ referrerPolicy: 'no-referrer' }}
+            style={{ flexShrink: 0 }}
+          />
           <span style={{ marginLeft: 8 }}>{item.name}</span>
         </span>
       ),
@@ -464,11 +494,15 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
         )}
       </Section>
       <Section text={'基本设置'}>
+        <Form.Slot label="视频封面">
+          <TemplateCoverField templateScope={templateScope} />
+        </Form.Slot>
         <Input
           field="title"
           label="稿件标题"
           style={{ width: '100%', maxWidth: 464 }}
           placeholder="请输入稿件标题"
+          maxLength={80}
           extraText={
             <div style={{ fontSize: 14 }}>
               {'\u007B'}streamer{'\u007D'}：录播备注
@@ -622,18 +656,6 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
         <Form.Slot label="参与话题">
           <TopicSelectField />
         </Form.Slot>
-        <Form.Slot label="加入合集">
-          <SeasonSelectField />
-        </Form.Slot>
-        {values?.season_id != null ? (
-          <Switch field="no_disturbance" label="此稿件不生成更新推送" />
-        ) : null}
-        <Input
-          field="cover_path"
-          label="视频封面"
-          style={{ width: '100%', maxWidth: 464 }}
-          placeholder="/cover/up.jpg，不填封面将由 B 站随机生成"
-        />
         <TextArea
           style={{ width: '100%', maxWidth: 560 }}
           field="description"
@@ -642,29 +664,6 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
           autosize
           maxCount={2000}
           showClear
-        />
-        <TextArea
-          style={{ width: '100%', maxWidth: 560 }}
-          field="extra_fields"
-          label="额外字段"
-          placeholder="Json格式，示例：{key: 'value'}"
-          autosize
-          maxCount={2000}
-          showClear
-          rules={[
-            {
-              validator: (rule, value) => {
-                if (!value) return true;
-                try {
-                  JSON.parse(value);
-                  return true;
-                } catch (e) {
-                  return false;
-                }
-              },
-              message: '请输入正确的Json格式文本',
-            }
-          ]}
         />
 
         <Switch
@@ -836,8 +835,13 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
             />
           </ScrollList>
         ) : null}
+        <Form.Slot label="加入合集">
+          <SeasonSelectField />
+        </Form.Slot>
+        {values?.season_id != null ? (
+          <Switch field="no_disturbance" label="此稿件不生成更新推送" />
+        ) : null}
       </Section>
-
       <Section
         style={{ paddingBottom: 40 }}
         text={

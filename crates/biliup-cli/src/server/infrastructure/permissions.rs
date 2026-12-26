@@ -315,6 +315,7 @@ pub fn required_permission(method: &Method, route: &str, raw_path: &str) -> Opti
         "/v1/upload/streamers" | "/v1/upload/streamers/{id}" if get => StreamerView,
         "/v1/upload/streamers" if method == Method::POST => TemplateEdit,
         "/v1/upload/streamers/{id}" if method == Method::DELETE => TemplateEdit,
+        "/v1/upload/streamers/{id}/cover" if get => TemplateEdit,
         // 编辑投稿模板时要从已登记的 B 站账号里选一个，所以列表与资料归模板编辑；
         // 新增、删除账号与扫码登录归账号管理。
         "/v1/users" | "/v1/users/{id}" if get => TemplateEdit,
@@ -442,7 +443,8 @@ pub fn required_permission(method: &Method, route: &str, raw_path: &str) -> Opti
         | "/v1/fleet/rooms/{id}/force"
         | "/v1/fleet/rooms/{id}/pause"
         | "/v1/fleet/templates"
-        | "/v1/fleet/templates/{id}" => NodeManage,
+        | "/v1/fleet/templates/{id}"
+        | "/v1/fleet/templates/{id}/cover" => NodeManage,
         // 被控制面移除过的机器：恢复暂停中的原受管主播，与暂停 / 恢复单个主播同级
         "/v1/node/revoked/resume" if method == Method::POST => RecordingControl,
         "/v1/node/revoked" if method == Method::DELETE => RecordingControl,

@@ -6,6 +6,10 @@ import TemplateFields, { resolveTemplateHumanType2Field } from '@/app/ui/Templat
 import type { BiliType } from '@/app/lib/api-streamer'
 import { useHumanType2List, useTypeTree } from '@/app/lib/use-streamers'
 import { templateFormDefaults, templateFormPayload, templateToFormValues } from '@/app/lib/upload-template'
+import {
+  finishPendingTemplateCover,
+  preparePendingTemplateCover,
+} from '@/app/ui/TemplateCoverField'
 import { IconPlusCircle } from '@douyinfe/semi-icons'
 import { FormPage, usePageLabelPosition } from '@/app/ui/shell'
 import {
@@ -34,7 +38,6 @@ function toForm(template: FleetTemplate | null, typeTree: TypeTree | undefined) 
     interaction: (template.up_close_danmu === 1 ? ['up_close_danmu'] : [])
       .concat(template.up_close_reply === 1 ? ['up_close_reply'] : [])
       .concat(template.up_selection_reply === 1 ? ['up_selection_reply'] : []),
-    charging_pay: template.charging_pay === 1,
     is_only_self: template.is_only_self === 1,
   }
 }
@@ -56,7 +59,6 @@ function fromForm(values: Record<string, any>): TemplateInput {
     up_selection_reply: flag(values.interaction, 'up_selection_reply'),
     up_close_reply: flag(values.interaction, 'up_close_reply'),
     up_close_danmu: flag(values.interaction, 'up_close_danmu'),
-    charging_pay: values.charging_pay ? 1 : 0,
     is_only_self: values.is_only_self ? 1 : 0,
     credits: values.credits ?? null,
     extra_fields: values.extra_fields ?? '',
@@ -135,9 +137,14 @@ export default function FleetTemplateEditor({
     const values = await api.current?.validate()
     if (!values) return
     try {
-      const input = fromForm(values)
+      const coverUpload = await preparePendingTemplateCover(values)
+      const input = {
+        ...fromForm(values),
+        ...(coverUpload ? { cover_upload: coverUpload } : {}),
+      }
       if (template) await updateTemplate(template.id, input)
       else await createTemplate(input)
+      finishPendingTemplateCover(api.current, values)
       Toast.success(template ? '模板已保存，已下发到用它的节点' : '模板已创建')
       onSaved()
     } catch (e) {
@@ -184,6 +191,7 @@ export default function FleetTemplateEditor({
               accountField={accountField}
               plainTid={!typeTree}
               plainHumanType2={plainHumanType2}
+              templateScope="fleet"
             />
           )}
         />

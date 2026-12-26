@@ -292,6 +292,24 @@ pub async fn download_cover_with(
     }
 }
 
+/// 上传的模板封面图片上限（5 MiB）。
+pub const MAX_UPLOAD_COVER_BYTES: usize = 5 * 1024 * 1024;
+
+/// 校验并解码一张上传的模板封面（WebP 统一转成 JPG），写入前先完成格式和尺寸检查。
+pub async fn prepare_uploaded_cover(bytes: Bytes) -> AppResult<(Bytes, &'static str)> {
+    if bytes.is_empty() {
+        return Err(AppError::Custom("图片内容为空".into()).into());
+    }
+    if bytes.len() > MAX_UPLOAD_COVER_BYTES {
+        return Err(AppError::Custom("封面图片最大 5 MB，压缩或裁小一点再上传".into()).into());
+    }
+    let format = ImageFormat::from_content_type_or_magic(None, &bytes)
+        .ok_or_else(|| AppError::Custom("只支持 JPEG、PNG、WebP 图片".into()))?;
+    tokio::task::spawn_blocking(move || validate_and_prepare_cover_bytes(bytes, format))
+        .await
+        .map_err(|e| AppError::Custom(format!("封面解码任务异常: {e}")))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

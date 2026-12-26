@@ -19,6 +19,10 @@ import { SubmissionLock } from '@/app/lib/submission-lock'
 import { useMe } from '@/app/lib/use-me'
 import { errorMessage } from '@/app/lib/use-fleet'
 import { templateFormPayload, templateToFormValues } from '@/app/lib/upload-template'
+import {
+  finishPendingTemplateCover,
+  preparePendingTemplateCover,
+} from '@/app/ui/TemplateCoverField'
 
 const BACK = { href: '/upload-manager', label: '投稿管理' }
 
@@ -154,7 +158,6 @@ const Edit = () => {
     interaction: (flagOn(data.up_close_danmu) ? ['up_close_danmu'] : [])
       .concat(flagOn(data.up_close_reply) ? ['up_close_reply'] : [])
       .concat(flagOn(data.up_selection_reply) ? ['up_selection_reply'] : []),
-    charging_pay: data.charging_pay === 1,
     is_only_self: data.is_only_self === 1,
   }
 
@@ -166,29 +169,31 @@ const Edit = () => {
       const sound: string[] = Array.isArray(values.sound) ? values.sound : []
       const interaction: string[] = Array.isArray(values.interaction) ? values.interaction : []
       const template = templateFormPayload(values)
-      const studioEntity: StudioEntity = {
-        template_name: values.template_name,
-        user_cookie: values.user_cookie,
-        id: values.id,
-        tid: extractTidFromFormValue(values.tid),
-        ...template,
-        cover_path: values.cover_path ?? '',
-        title: values.title ?? '',
-        description: values.description ?? '',
-        dynamic: values.dynamic ?? '',
-        tags: values.tags ?? [],
-        dolby: sound.includes('dolby') ? 1 : 0,
-        hires: sound.includes('hires') ? 1 : 0,
-        up_selection_reply: interaction.includes('up_selection_reply') ? 1 : 0,
-        up_close_reply: interaction.includes('up_close_reply') ? 1 : 0,
-        up_close_danmu: interaction.includes('up_close_danmu') ? 1 : 0,
-        charging_pay: values.charging_pay ? 1 : 0,
-        is_only_self: values.is_only_self ? 1 : 0,
-        credits: values.credits ?? null,
-        extra_fields: values.extra_fields ?? '',
-      }
       try {
+        const coverUpload = await preparePendingTemplateCover(values)
+        const studioEntity: StudioEntity = {
+          template_name: values.template_name,
+          user_cookie: values.user_cookie,
+          id: values.id,
+          tid: extractTidFromFormValue(values.tid),
+          ...template,
+          cover_path: values.cover_path ?? '',
+          ...(coverUpload ? { cover_upload: coverUpload } : {}),
+          title: values.title ?? '',
+          description: values.description ?? '',
+          dynamic: values.dynamic ?? '',
+          tags: values.tags ?? [],
+          dolby: sound.includes('dolby') ? 1 : 0,
+          hires: sound.includes('hires') ? 1 : 0,
+          up_selection_reply: interaction.includes('up_selection_reply') ? 1 : 0,
+          up_close_reply: interaction.includes('up_close_reply') ? 1 : 0,
+          up_close_danmu: interaction.includes('up_close_danmu') ? 1 : 0,
+          is_only_self: values.is_only_self ? 1 : 0,
+          credits: values.credits ?? null,
+          extra_fields: values.extra_fields ?? '',
+        }
         const result = await trigger(studioEntity)
+        finishPendingTemplateCover(api.current, values)
         await mutate(result)
         Toast.success('更新成功')
         router.push('/upload-manager')

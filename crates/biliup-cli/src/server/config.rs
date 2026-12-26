@@ -237,10 +237,6 @@ pub struct Config {
     pub auto_clip_after_live: Option<bool>,
 
     // ===== 各平台录播设置 =====
-    /// 是否使用直播封面
-    #[serde(default)]
-    pub use_live_cover: Option<bool>,
-
     // 斗鱼平台设置
     /// 斗鱼CDN节点
     #[serde(default)]
@@ -605,9 +601,6 @@ pub struct StreamerConfig {
 
     #[serde(default)]
     pub user_cookie: Option<String>,
-
-    #[serde(default)]
-    pub use_live_cover: Option<bool>,
 
     #[serde(default)]
     pub tags: Option<Vec<String>>,

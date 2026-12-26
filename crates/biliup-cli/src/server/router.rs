@@ -43,9 +43,12 @@ use crate::server::api::sessions::{
     delete_session, get_session, get_session_keyframes, get_session_media, list_sessions,
 };
 use crate::server::api::system_stats::get_system_stats;
+use crate::server::common::template_cover::MAX_TEMPLATE_SAVE_BYTES;
+use crate::server::api::template_cover::get_local_template_cover;
 use crate::server::infrastructure::service_register::ServiceRegister;
 use axum::Router;
 use axum::body::Body;
+use axum::extract::DefaultBodyLimit;
 use axum::http::Request;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -359,7 +362,14 @@ pub fn router(service_register: ServiceRegister) -> Router<()> {
             delete(delete_template_endpoint) // 删除上传模板
                 .get(get_upload_streamer_endpoint), // 获取单个上传模板
         )
-        .route("/v1/upload/streamers", post(add_upload_streamer_endpoint)) // 添加上传模板
+        .route(
+            "/v1/upload/streamers",
+            post(add_upload_streamer_endpoint).layer(DefaultBodyLimit::max(MAX_TEMPLATE_SAVE_BYTES)),
+        ) // 添加上传模板
+        .route(
+            "/v1/upload/streamers/{id}/cover",
+            get(get_local_template_cover),
+        )
         // 用户管理路由
         .route("/v1/users", get(get_users_endpoint).post(add_user_endpoint)) // 获取用户列表/添加用户
         .route(

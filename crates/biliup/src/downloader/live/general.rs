@@ -116,8 +116,6 @@ impl GeneralLive {
                     download_url: selection.download_url,
                     backend: YtDlpBackend::YtDlp,
                     is_live: selection.is_live,
-                    use_live_cover: false,
-                    cover_url: (!selection.thumbnail.is_empty()).then_some(selection.thumbnail),
                     cookies_file: None,
                     prefer_vcodec: None,
                     prefer_acodec: None,

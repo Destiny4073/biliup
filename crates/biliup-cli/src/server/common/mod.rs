@@ -16,6 +16,8 @@ pub mod room_metadata;
 pub mod sync;
 /// 控制台首页的系统状态采样
 pub mod system_stats;
+/// 投稿模板封面约定与直播间封面解析
+pub mod template_cover;
 /// 录制写盘速率采样
 pub mod throughput;
 /// 录制时间范围判定

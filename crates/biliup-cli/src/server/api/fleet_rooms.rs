@@ -2,6 +2,7 @@
 //! 列表归 `streamer.view`，增删改与分派归 `node.manage`（见 `permissions.rs`）。
 
 use crate::server::api::access::Caller;
+use crate::server::common::template_cover;
 use crate::server::errors::{ApiError, report_to_response};
 use crate::server::fleet::controller::{
     Controller, CreateRoom, DispatchError, RemovalState, UpdateRoom,
@@ -409,21 +410,89 @@ pub async fn list_templates(State(controller): State<Arc<Controller>>, caller: C
     }
 }
 
+fn cover_upload_error(message: String) -> Response {
+    let status = if message.contains("只支持") {
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    } else if message.contains("最大 5 MB") {
+        StatusCode::PAYLOAD_TOO_LARGE
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (status, Json(ApiError::new(message))).into_response()
+}
+
 pub async fn create_template(
     State(controller): State<Arc<Controller>>,
     caller: Caller,
-    Json(mut spec): Json<TemplateSpec>,
+    Json(mut body): Json<serde_json::Value>,
 ) -> Response {
+    let cover_upload = match template_cover::take_cover_upload(&mut body) {
+        Ok(upload) => upload,
+        Err(message) => return cover_upload_error(message),
+    };
+    let mut spec: TemplateSpec = match serde_json::from_value(body) {
+        Ok(spec) => spec,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiError::new(format!("模板参数无效：{e}"))),
+            )
+                .into_response();
+        }
+    };
     let can_cover = caller.can_access(Field::TemplateCoverPath);
+    if cover_upload.is_some() && !can_cover {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ApiError::new("没有修改模板封面的权限".to_string())),
+        )
+            .into_response();
+    }
     if !can_cover {
         spec.cover_path = None;
     }
+    let prepared = match cover_upload.as_ref() {
+        Some(upload) => match template_cover::prepare_cover_upload(upload).await {
+            Ok(prepared) => Some(prepared),
+            Err(message) => return cover_upload_error(message),
+        },
+        None => None,
+    };
+    let original = spec.clone();
     match controller.create_template(spec).await {
-        Ok(mut template) => {
-            if !can_cover {
-                template.spec.cover_path = None;
+        Ok(created) => {
+            let Some(prepared) = prepared else {
+                let mut template = created;
+                if !can_cover {
+                    template.spec.cover_path = None;
+                }
+                return (StatusCode::CREATED, Json(template)).into_response();
+            };
+            let id = created.id;
+            let stem = format!("fleet-tpl-{id}");
+            let path = match template_cover::save_template_cover(&stem, &prepared).await {
+                Ok(path) => path,
+                Err(message) => {
+                    let _ = controller.delete_template(id).await;
+                    return cover_upload_error(message);
+                }
+            };
+            let mut updated = original;
+            updated.cover_path = Some(path.clone());
+            match controller.update_template(id, updated).await {
+                Ok(mut template) => {
+                    template_cover::remove_other_cover_variants(&stem, Some(&path)).await;
+                    if !can_cover {
+                        template.spec.cover_path = None;
+                    }
+                    (StatusCode::CREATED, Json(template)).into_response()
+                }
+                Err(error) => {
+                    let _ = template_cover::remove_template_cover_files(&stem).await;
+                    let _ = controller.delete_template(id).await;
+                    error_response(error)
+                }
             }
-            (StatusCode::CREATED, Json(template)).into_response()
         }
         Err(error) => error_response(error),
     }
@@ -433,9 +502,30 @@ pub async fn update_template(
     State(controller): State<Arc<Controller>>,
     caller: Caller,
     Path(id): Path<i64>,
-    Json(mut spec): Json<TemplateSpec>,
+    Json(mut body): Json<serde_json::Value>,
 ) -> Response {
+    let cover_upload = match template_cover::take_cover_upload(&mut body) {
+        Ok(upload) => upload,
+        Err(message) => return cover_upload_error(message),
+    };
+    let mut spec: TemplateSpec = match serde_json::from_value(body) {
+        Ok(spec) => spec,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiError::new(format!("模板参数无效：{e}"))),
+            )
+                .into_response();
+        }
+    };
     let can_cover = caller.can_access(Field::TemplateCoverPath);
+    if cover_upload.is_some() && !can_cover {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ApiError::new("没有修改模板封面的权限".to_string())),
+        )
+            .into_response();
+    }
     if !can_cover {
         match controller.templates().await {
             Ok(templates) => {
@@ -447,12 +537,47 @@ pub async fn update_template(
             Err(error) => return error_response(error),
         }
     }
+    let new_cover = match cover_upload.as_ref() {
+        Some(upload) => {
+            let prepared = match template_cover::prepare_cover_upload(upload).await {
+                Ok(prepared) => prepared,
+                Err(message) => return cover_upload_error(message),
+            };
+            let stem = format!("fleet-tpl-{id}");
+            let path = match template_cover::save_template_cover(&stem, &prepared).await {
+                Ok(path) => path,
+                Err(message) => return cover_upload_error(message),
+            };
+            spec.cover_path = Some(path.clone());
+            Some((stem, path))
+        }
+        None => None,
+    };
     match controller.update_template(id, spec).await {
         Ok(mut template) => {
+            if let Some((stem, path)) = &new_cover {
+                template_cover::remove_other_cover_variants(stem, Some(path)).await;
+            }
             if !can_cover {
                 template.spec.cover_path = None;
             }
             Json(template).into_response()
+        }
+        Err(error) => error_response(error),
+    }
+}
+
+pub async fn template_cover(
+    State(controller): State<Arc<Controller>>,
+    Path(id): Path<i64>,
+) -> Response {
+    match controller.templates().await {
+        Ok(templates) => {
+            let cover_path = templates
+                .into_iter()
+                .find(|template| template.id == id)
+                .and_then(|template| template.spec.cover_path);
+            crate::server::api::template_cover::serve_template_cover(cover_path).await
         }
         Err(error) => error_response(error),
     }
@@ -463,7 +588,10 @@ pub async fn delete_template(
     Path(id): Path<i64>,
 ) -> Response {
     match controller.delete_template(id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            template_cover::remove_template_cover_files(&format!("fleet-tpl-{id}")).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(error) => error_response(error),
     }
 }
