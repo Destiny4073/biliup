@@ -79,6 +79,7 @@ export function LivePreviewPlayer({
   muted = false,
   compact = false,
   danmakuFeed = null,
+  onDanmakuVisibleChange,
   onFatal,
 }: {
   streamer: LiveStreamerEntity
@@ -87,6 +88,8 @@ export function LivePreviewPlayer({
   compact?: boolean
   /** 页面持有的实时弹幕连接；null 表示弹幕关。仅平台有弹幕客户端时装弹幕层 */
   danmakuFeed?: DanmakuFeed | null
+  /** 播放器内弹幕开关切换时通知页面，用于同步页面上的弹幕开关 */
+  onDanmakuVisibleChange?: (visible: boolean) => void
   /** 自动重连耗尽或不可恢复错误（415 / 429 / 解码失败）时通知父组件 */
   onFatal?: (message: string) => void
 }) {
@@ -344,6 +347,7 @@ export function LivePreviewPlayer({
           onPlaying={handlePlaying}
           onStall={handleStall}
           danmaku={danmakuLayer}
+          onDanmakuVisible={onDanmakuVisibleChange}
           lease={lease}
         />
       ) : null}

@@ -272,6 +272,7 @@ function LiveStage({ streamer, streamers }: { streamer: LiveStreamerEntity; stre
               <LivePreviewPlayer
                 streamer={streamer}
                 danmakuFeed={danmakuOn ? danmakuFeed : null}
+                onDanmakuVisibleChange={(visible) => setDanmakuPref(visible)}
                 onFatal={handleFatal}
               />
             ) : (

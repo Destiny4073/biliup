@@ -40,6 +40,17 @@
   min-width: 0;
 }
 
+/* lucide 图标不套 Semi 的 prefix-icon 类，需手动补左侧留白与次级色，避免紧贴输入框边缘 */
+.urlInput :global(.semi-input-prefix) {
+  flex-shrink: 0;
+  margin-inline: 12px 8px;
+  color: var(--biliup-text-tertiary);
+}
+
+.urlInput :global(.semi-input-wrapper-disabled) :global(.semi-input-prefix) {
+  color: var(--biliup-text-disabled);
+}
+
 .probeActions {
   display: flex;
   align-items: center;

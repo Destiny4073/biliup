@@ -61,6 +61,8 @@ interface PlayerConfig {
    * 订阅 / 退订与显示 / 隐藏，不重建播放器。
    */
   danmaku?: { id: number; feed: DanmakuFeed | null; fontSize?: number }
+  /** 播放器内弹幕插件开关（控制栏里的弹幕图标）显隐变化时回调，供页面开关同步 */
+  onDanmakuVisible?: (visible: boolean) => void
   /**
    * 中转预览的租约（`preview-lease.ts`）：每建一次播放器就拿一个连接号拼进地址，销毁时立即释放，
    * 不等服务端从 TCP 断开或租约到期里察觉
@@ -758,6 +760,7 @@ const Players: React.FC<PlayerConfig> = ({
   onMedia,
   onStall,
   danmaku,
+  onDanmakuVisible,
   lease,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -774,10 +777,10 @@ const Players: React.FC<PlayerConfig> = ({
     mutedRef.current = muted
     if (playerRef.current) playerRef.current.muted = muted
   }, [muted])
-  const callbacksRef = useRef({ onEnded, onError, onConnecting, onPlaying, onMedia, onStall })
+  const callbacksRef = useRef({ onEnded, onError, onConnecting, onPlaying, onMedia, onStall, onDanmakuVisible })
   const bufferRef = useRef<LiveBufferPolicy>(buffer ?? RELAY_PROFILES.smooth)
   useEffect(() => {
-    callbacksRef.current = { onEnded, onError, onConnecting, onPlaying, onMedia, onStall }
+    callbacksRef.current = { onEnded, onError, onConnecting, onPlaying, onMedia, onStall, onDanmakuVisible }
     bufferRef.current = buffer ?? RELAY_PROFILES.smooth
   })
 
@@ -857,6 +860,10 @@ const Players: React.FC<PlayerConfig> = ({
           created.video.addEventListener('volumechange', () => {
             if (!created.isDestroy) created.storage.set('volume', created.video.volume)
           })
+          if (danmakuCapable) {
+            created.on('artplayerPluginDanmuku:show', () => callbacksRef.current.onDanmakuVisible?.(true))
+            created.on('artplayerPluginDanmuku:hide', () => callbacksRef.current.onDanmakuVisible?.(false))
+          }
         }
         container.querySelector('video')?.addEventListener('playing', onPlayingCb, { once: true })
         if (!sessionDvr && mediaType !== 'flv' && mediaType !== 'mpegts' && mediaType !== 'fmp4') {

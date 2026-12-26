@@ -618,7 +618,7 @@ export default function SessionPlayback({
             />
           )}
           {chat && current?.has_danmaku && (
-            <SessionComments key={current.id} session={session} segment={current} at={at} />
+            <SessionComments key={current.id} session={session} segment={current} at={at} playing={playing} />
           )}
           <div
             className={styles.touchSurface}

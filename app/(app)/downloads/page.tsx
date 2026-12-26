@@ -467,6 +467,7 @@ export default function DownloadsPage() {
             <div className={styles.probeInputWrap}>
               <Input
                 ref={urlInputRef}
+                className={styles.urlInput}
                 size="large"
                 value={urlInput}
                 onChange={handleUrlInputChange}

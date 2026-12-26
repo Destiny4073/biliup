@@ -27,6 +27,10 @@
   flex-direction: column;
   gap: 16px;
 }
+/* 列表模式的内置分页默认紧贴卡片边缘，与表格单元格留白对齐 */
+.sessionPage :global(.semi-table-pagination-outer) {
+  padding: 0 16px;
+}
 .sessionTitle,
 .mergeToolbar,
 .mergeSourceHead {

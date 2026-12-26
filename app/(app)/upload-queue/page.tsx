@@ -2,7 +2,7 @@
 import { Suspense, useState } from 'react'
 import {useSearchParams} from 'next/navigation'
 import Link from 'next/link'
-import { Button, Spin } from '@douyinfe/semi-ui'
+import { Button, Select, Spin } from '@douyinfe/semi-ui'
 import { IconCloudStroked } from '@douyinfe/semi-icons'
 import PageHeader from '../components/PageHeader'
 import { useMe } from '@/app/lib/use-me'
@@ -63,17 +63,37 @@ function UploadQueueContent() {
 
         <section className={styles.panel}>
           <div className={styles.toolbar}>
-            {focusedTask?<Link href="/upload-queue">全部上传任务</Link>:<><label>来源<select value={source} onChange={event => changeSource(event.target.value)}>
-              <option value="">全部来源</option>
-              {Object.entries(uploadSourceLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select></label>
-            <label>状态<select value={state} onChange={event => changeState(event.target.value)}>
-              <option value="">全部状态</option><option value="queued">等待中</option><option value="running">运行中</option>
-              <option value="retrying">重试中</option><option value="submitting">提交稿件</option><option value="succeeded">成功</option>
-              <option value="partial">部分成功</option><option value="failed">失败</option><option value="interrupted">已中断</option>
-              <option value="unknown">结果未知</option><option value="cancelled">已取消</option><option value="paused">已暂停</option>
-              <option value="skipped">未投稿</option>
-            </select></label>
+            {focusedTask?<Link href="/upload-queue">全部上传任务</Link>:<><label>来源<Select
+              className={styles.filterSelect}
+              value={source}
+              optionList={[
+                { value: '', label: '全部来源' },
+                ...Object.entries(uploadSourceLabels).map(([value, label]) => ({ value, label })),
+              ]}
+              onChange={value => changeSource(String(value ?? ''))}
+              aria-label="来源"
+            /></label>
+            <label>状态<Select
+              className={styles.filterSelect}
+              value={state}
+              optionList={[
+                { value: '', label: '全部状态' },
+                { value: 'queued', label: '等待中' },
+                { value: 'running', label: '运行中' },
+                { value: 'retrying', label: '重试中' },
+                { value: 'submitting', label: '提交稿件' },
+                { value: 'succeeded', label: '成功' },
+                { value: 'partial', label: '部分成功' },
+                { value: 'failed', label: '失败' },
+                { value: 'interrupted', label: '已中断' },
+                { value: 'unknown', label: '结果未知' },
+                { value: 'cancelled', label: '已取消' },
+                { value: 'paused', label: '已暂停' },
+                { value: 'skipped', label: '未投稿' },
+              ]}
+              onChange={value => changeState(String(value ?? ''))}
+              aria-label="状态"
+            /></label>
             </>}<span className={styles.polling}>{connectionError ? '等待重新连接' : '自动更新'}</span>
           </div>
 

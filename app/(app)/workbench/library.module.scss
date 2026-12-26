@@ -78,10 +78,18 @@
   border: 1px solid var(--biliup-border-subtle); border-radius: var(--biliup-radius-md);
   background: var(--biliup-bg-surface); color: var(--biliup-text-secondary);
 }
-.search { gap: 8px; padding: 0 9px; transition: border-color var(--biliup-duration-fast) var(--biliup-ease-standard), box-shadow var(--biliup-duration-fast) var(--biliup-ease-standard); }
-.search:focus-within { border-color: var(--biliup-accent); box-shadow: 0 0 0 2px var(--biliup-accent-soft); }
+.search {
+  gap: 8px; padding: 0 9px; color: var(--biliup-text-tertiary);
+  transition:
+    border-color var(--biliup-duration-fast) var(--biliup-ease-standard),
+    box-shadow var(--biliup-duration-fast) var(--biliup-ease-standard),
+    color var(--biliup-duration-fast) var(--biliup-ease-standard);
+}
+.search:focus-within { border-color: var(--biliup-accent); box-shadow: 0 0 0 2px var(--biliup-accent-soft); color: var(--biliup-text-secondary); }
 .search svg, .toolButton svg, .switch svg { width: 16px; height: 16px; flex-shrink: 0; }
-.search input { width: 126px; color: var(--biliup-text-primary); background: transparent; border: 0; outline: none; font: inherit; font-size: var(--biliup-type-ui); }
+.search input { width: 126px; height: 34px; color: var(--biliup-text-primary); background: transparent; border: 0; outline: none; font: inherit; font-size: var(--biliup-type-ui); }
+.content .search input:focus-visible { outline: none; }
+.search input::placeholder { color: var(--biliup-text-tertiary); opacity: 1; }
 .search button, .switch button, .toolButton {
   font: inherit; font-size: var(--biliup-type-ui); cursor: pointer;
   transition:
@@ -89,7 +97,8 @@
     color var(--biliup-duration-fast) var(--biliup-ease-standard),
     border-color var(--biliup-duration-fast) var(--biliup-ease-standard);
 }
-.search button { display: grid; place-items: center; border: 0; background: none; color: inherit; padding: 3px; }
+.search button { display: grid; place-items: center; border: 0; border-radius: var(--biliup-radius-sm); background: none; color: inherit; padding: 3px; flex-shrink: 0; }
+.search button:hover { color: var(--biliup-text-primary); background: var(--biliup-bg-hover); }
 .switch { padding: 3px; gap: 2px; }
 .switch button { justify-content: center; width: 34px; height: 28px; border: 0; border-radius: var(--biliup-radius-sm); color: var(--biliup-text-tertiary); background: transparent; }
 .switch button:hover { color: var(--biliup-text-primary); background: var(--biliup-bg-hover); }

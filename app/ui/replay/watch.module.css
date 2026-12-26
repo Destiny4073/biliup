@@ -47,6 +47,7 @@
   aspect-ratio: var(--watch-ratio);
   max-width: 100%;
   min-height: 0;
+  container-type: inline-size;
   --gutter: clamp(16px, 3vw, 52px);
   position: relative;
   isolation: isolate;
@@ -201,6 +202,12 @@
   }
   .tools {
     gap: 0;
+  }
+}
+/* 竖屏视频的舞台宽由高度和画面比例决定，可能比视口窄很多：控制栏两侧留白按舞台宽度收紧 */
+@container (max-width: 520px) {
+  .bottom {
+    --gutter: 12px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
