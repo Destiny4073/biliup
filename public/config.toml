@@ -216,8 +216,19 @@ url = [
 ] #填写多个url时只能同时下载一个，如需多个同时下载请单独配置
 title = "{title}第一视角%Y-%m-%d{streamer}{url}" ### 自定义标题的时间格式, {title}代表当场直播间标题 {streamer}代表在本config里面设置的主播名称 {url}代表设置的该主播的第一条直播间链接
 tid = 171 ### 投稿分区码,171为电子竞技分区
-copyright = 2 ### 1为自制
-#cover_path = "/cover/up.jpg"
+#human_type2 = 1001 ### 新版投稿页顶层分区 human_type2（可选，与 tid 可同时设置）
+#creation_statement_id = 2 ### 新版创作声明：-1 内容无需标注 / 1 含AI生成内容 / 2 含虚构演绎内容 / 3 内容含营销信息 / 4 个人观点仅供参考；转载（copyright 为 2）时不填
+#watermark = 1 ### 添加水印：0 关 / 1 开
+#recreate = -1 ### 允许二创：1 允许 / -1 不允许
+#space_hidden = 1 ### 在个人空间-投稿中隐藏：1 隐藏 / 2 显示
+#topic_id = 1338178 ### 参与话题（可选）：话题名会作为标签提交；话题带活动时再填 mission_id
+#topic_name = "一起玩原神"
+#mission_id = 4076381
+#season_id = 9794946 ### 加入合集（可选）；no_disturbance = 1 表示此稿件不生成更新推送
+#season_name = "合集名称"
+#no_disturbance = 0
+copyright = 2 ### 1为自制，2为转载，3为其他创作声明（配合 creation_statement_id）
+#cover_path = "/cover/up.jpg" ### 封面；填 "@live" 表示用开播时下载的直播间封面
 ### 支持strftime, {title}, {streamer}, {url}占位符。
 description = """
 视频简介: {title} %Y-%m-%d %H:%M:%S
@@ -236,11 +247,15 @@ Powered By biliup - Github: https://github.com/biliup/biliup"""
 #Powered By biliup - Github: https://github.com/biliup/biliup
 #"""
 dynamic = "#空间动态#"
-#dtime = 14_400 ### 设置延时发布时间，距离提交大于2小时，格式为时间戳
+#dtime = 14_400 ### 延时发布：延迟秒数（提交后再等这么久公开，不少于 5 分钟），也可以直接填 10 位 Unix 时间戳；与固定定时二选一
+#schedule_day = 1 ### 固定定时发布：以开播日期为基准的天数偏移（0 为当天，最多 13）；与 dtime 二选一
+#schedule_hour = 15
+#schedule_minute = 30 ### 分钟，按 5 分钟间隔
+#schedule_utc_offset = 480 ### 时区，相对 UTC 的分钟数，480 即 UTC+8
 #dolby = 0 ### 是否开启杜比音效, 1为开启
 #hires = 0 ### 是否开启Hi-Res, 1为开启
-#charging_pay = 0 ### 是否开启充电面板, 1为开启
-#no_reprint = 0 ### 自制声明, 1为未经允许禁止转载
+#charging_pay = 0 ### 是否开启充电面板, 1为开启（新版投稿接口已不再提交该字段）
+#no_reprint = 0 ### 自制声明, 1为未经允许禁止转载（自制稿件固定提交 1，转载固定提交 0）
 #is_only_self = 0 ### 可见范围, 1为仅自己可见
 #extra_fields = '<json 字符串>' ### 实现添加自定义提交参数，示例：extra_fields: '{"watermark": {"state": 0}}'自制稿件关闭水印，参数自抓 @https://github.com/biliup/biliup-rs/pull/171
 #uploader = "biliup-rs"  ### 覆盖全局默认上传插件，Noop为不上传，但会执行后处理
