@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
-use tracing::{debug, warn};
+use tracing::debug;
 
 const DOUYIN_LIVE_URL: &str = "https://live.douyin.com/";
 const DOUYIN_WEBCAST_ENTER_URL: &str = "https://live.douyin.com/webcast/room/web/enter/";
@@ -24,11 +24,16 @@ const DOUYIN_BASE_URL: &str = "https://www.douyin.com";
 const DOUYIN_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
 const DEFAULT_TTWID: &str = "1%7Cu7ogdHsSmHtxbt4hjDCNvcLfVJz78CTM0TTWU8Hio8w%7C1751545220%7C18aac967e501e9d6c13384335ced3523c46a0b1cc4535c7213bc2506a7f462c8";
 const DOUYIN_TTWID_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+/// APP reflow 接口在线时会持续刷新 `finish_time`（实测约等于服务器当前时间，缓存滞后通常 <2 分钟）；
+/// 下播/回放房间的 `finish_time` 则是固定在过去。只有滞后超过该阈值才判为回放。
+const DOUYIN_FINISH_TIME_SLACK_SECS: i64 = 300;
 
 pub struct Douyin {
     re: Regex,
     /// 进程级 ttwid 缓存（带 TTL 过期刷新）
     ttwid: Mutex<Option<(String, Instant)>>,
+    /// web_rid -> sec_uid 缓存：web 接口风控/状态滞后时仍能直接调 APP 接口
+    sec_uid_cache: Mutex<HashMap<String, String>>,
 }
 
 impl Default for Douyin {
@@ -40,8 +45,12 @@ impl Default for Douyin {
 impl Douyin {
     pub fn new() -> Self {
         Self {
-            re: Regex::new(r"^https?://(?:(?:www|m|live|v)\.)?douyin\.com(?:[/?#]|$)").unwrap(),
+            re: Regex::new(
+                r"^https?://(?:(?:(?:www|m|live|v)\.)?douyin\.com(?:[/?#]|$)|webcast\.amemv\.com/(?:douyin/webcast|webcast)/reflow/\d+(?:[/?#]|$))",
+            )
+            .unwrap(),
             ttwid: Mutex::new(None),
+            sec_uid_cache: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -57,7 +66,9 @@ impl LivePlugin for Douyin {
     }
 
     async fn check_stream(&self, request: LiveRequest) -> LiveResult<LiveStatus> {
-        DouyinLive::new(request, &self.ttwid).check_stream().await
+        DouyinLive::new(request, &self.ttwid, &self.sec_uid_cache)
+            .check_stream()
+            .await
     }
 }
 
@@ -75,10 +86,15 @@ struct DouyinLive<'a> {
     room_id: Option<String>,
     sec_uid: Option<String>,
     ttwid_cache: &'a Mutex<Option<(String, Instant)>>,
+    sec_uid_cache: &'a Mutex<HashMap<String, String>>,
 }
 
 impl<'a> DouyinLive<'a> {
-    fn new(request: LiveRequest, ttwid_cache: &'a Mutex<Option<(String, Instant)>>) -> Self {
+    fn new(
+        request: LiveRequest,
+        ttwid_cache: &'a Mutex<Option<(String, Instant)>>,
+        sec_uid_cache: &'a Mutex<HashMap<String, String>>,
+    ) -> Self {
         let options = request.options.douyin;
         Self {
             client: request.client,
@@ -94,6 +110,7 @@ impl<'a> DouyinLive<'a> {
             room_id: None,
             sec_uid: None,
             ttwid_cache,
+            sec_uid_cache,
         }
     }
 
@@ -183,6 +200,15 @@ impl<'a> DouyinLive<'a> {
 
     /// 解析直播间标识；返回 false 表示已确定未开播（如用户主页无 web_rid）
     async fn resolve_room_keys(&mut self) -> LiveResult<bool> {
+        // webcast 分享链接本身就带 room_id（完整跳转链还会带 sec_user_id），可直接走 APP 接口
+        if self.url.contains("webcast.amemv.com") {
+            let (room_id, sec_uid) = parse_reflow_url(&self.url)
+                .ok_or_else(|| LiveError::custom("抖音 webcast 链接缺少 room_id"))?;
+            self.room_id = Some(room_id);
+            self.sec_uid = sec_uid;
+            return Ok(true);
+        }
+
         if self.url.contains("v.douyin") {
             let resp = self
                 .client
@@ -193,13 +219,14 @@ impl<'a> DouyinLive<'a> {
                 .map_err(|err| LiveError::custom(format!("解析抖音短链接失败: {err}")))?;
             let url = resp.url().to_string();
             if url.contains("webcast.amemv") {
-                self.sec_uid = capture(&url, r"[?&]sec_user_id=([^&]+)");
-                self.room_id =
-                    capture(&url, r"/reflow/(\d+)").or_else(|| capture(&url, r"room_id=(\d+)"));
+                let (room_id, sec_uid) = parse_reflow_url(&url)
+                    .ok_or_else(|| LiveError::custom("抖音短链接跳转结果缺少 room_id"))?;
+                self.room_id = Some(room_id);
+                self.sec_uid = sec_uid;
                 return Ok(true);
             }
             if url.contains("isedouyin.com/share/user") {
-                self.sec_uid = capture(&url, r"[?&]sec_uid=([^&]+)");
+                self.sec_uid = capture(&url, r"[?&]sec_uid=([^&#]+)");
                 return Ok(true);
             }
             self.url = url;
@@ -265,17 +292,12 @@ impl<'a> DouyinLive<'a> {
             .map_err(|err| LiveError::custom(format!("解析抖音直播间信息失败: {err}")))
     }
 
-    async fn get_h5_room_info(&self) -> LiveResult<Value> {
-        let sec_uid = self
-            .sec_uid
-            .as_deref()
-            .ok_or_else(|| LiveError::custom("抖音 sec_user_id 为空"))?;
+    /// APP `reflow/info` 接口：所有抖音直播链接统一从这里取房间与流。
+    /// `room_id` 传 "2"（或省略）时按 `sec_user_id` 返回主播当前场次；只传 room_id 时按房间返回。
+    async fn get_app_room_info(&mut self, room_id: &str, sec_uid: &str) -> LiveResult<Value> {
         let verify_fp = gen_verify_fp();
         let params = vec![
-            (
-                "room_id".to_string(),
-                self.room_id.clone().unwrap_or_else(|| "2".to_string()),
-            ),
+            ("room_id".to_string(), room_id.to_string()),
             ("sec_user_id".to_string(), sec_uid.to_string()),
             ("type_id".to_string(), "0".to_string()),
             ("live_id".to_string(), "1".to_string()),
@@ -291,82 +313,101 @@ impl<'a> DouyinLive<'a> {
             .headers(self.headers())
             .send()
             .await
-            .map_err(|err| LiveError::custom(format!("获取抖音 H5 直播间信息失败: {err}")))?
+            .map_err(|err| LiveError::custom(format!("获取抖音 APP 直播间信息失败: {err}")))?
             .json()
             .await
-            .map_err(|err| LiveError::custom(format!("解析抖音 H5 直播间信息失败: {err}")))
+            .map_err(|err| LiveError::custom(format!("解析抖音 APP 直播间信息失败: {err}")))
     }
 
     async fn get_room_info(&mut self) -> LiveResult<Option<Value>> {
-        let mut response = Value::Null;
-        if let Some(web_rid) = &self.web_rid {
-            response = self.get_web_room_info(web_rid).await?;
-            if let Some(sec_uid) = response
-                .pointer("/data/user/sec_uid")
+        // 统一走 APP 接口。web enter 只用于把长链接的 web_rid 换成 sec_uid：
+        // 首次解析成功后缓存该映射，之后每轮直接问 APP 接口，不再依赖 web 状态
+        // （开播初期 web 可能仍显示上一场/直播已结束，但 APP 已经能返回当前直播场）。
+        if let Some(web_rid) = self.web_rid.clone() {
+            let cached = self.sec_uid_cache.lock().await.get(&web_rid).cloned();
+            if let Some(sec_uid) = cached {
+                self.sec_uid = Some(sec_uid);
+            } else {
+                let response = self.get_web_room_info(&web_rid).await?;
+                if let Some(sec_uid) = response
+                    .pointer("/data/user/sec_uid")
+                    .and_then(Value::as_str)
+                    .filter(|sec_uid| !sec_uid.is_empty())
+                {
+                    self.sec_uid = Some(sec_uid.to_string());
+                    self.sec_uid_cache
+                        .lock()
+                        .await
+                        .insert(web_rid.clone(), sec_uid.to_string());
+                }
+                // web 的 room_id 可能还是上一场/刚新建的场次，只作为 APP 请求的候选标识；
+                // 在线时 APP 接口会按 sec_user_id 返回当前直播场。
+                if let Some(room_id) = response
+                    .pointer("/data/data/0/id_str")
+                    .and_then(Value::as_str)
+                    .filter(|room_id| !room_id.is_empty())
+                {
+                    self.room_id = Some(room_id.to_string());
+                }
+                if response.pointer("/data/user").is_none() {
+                    let prompts = response
+                        .pointer("/data/prompts")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    debug!(
+                        name = %self.name,
+                        url = %self.url,
+                        prompts,
+                        "抖音 web 接口未返回用户信息，继续尝试 APP 接口"
+                    );
+                }
+            }
+        }
+
+        if self.sec_uid.is_none() && self.room_id.is_none() {
+            return Ok(None);
+        }
+
+        let room_id = self.room_id.clone().unwrap_or_else(|| "2".to_string());
+        let sec_uid = self.sec_uid.clone().unwrap_or_default();
+        let response = self.get_app_room_info(&room_id, &sec_uid).await?;
+
+        if let Some(room) = response.pointer("/data/room") {
+            if let Some(sec_uid) = room
+                .pointer("/owner/sec_uid")
                 .and_then(Value::as_str)
                 .filter(|sec_uid| !sec_uid.is_empty())
             {
                 self.sec_uid = Some(sec_uid.to_string());
             }
-            if response.pointer("/data/user").is_none() {
-                let prompts = response
-                    .pointer("/data/prompts")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if prompts == "直播已结束" {
-                    return Ok(None);
-                }
-                // 对应 Python 在此直接抛异常（可能是用户被封禁）；Rust 保留 H5 回退，仅提示
-                warn!(
-                    name = %self.name,
-                    url = %self.url,
-                    prompts,
-                    response = %response,
-                    "抖音 web 端接口未返回用户信息，可能被风控或封禁，尝试 H5 接口"
-                );
-            }
-        }
-
-        let mut room_info = response
-            .pointer("/data/data")
-            .and_then(Value::as_array)
-            .and_then(|data| data.first())
-            .cloned();
-
-        if room_info.is_none() {
-            response = self.get_h5_room_info().await?;
-            if let Some(web_rid) = response
-                .pointer("/data/room/owner/web_rid")
+            if let Some(web_rid) = room
+                .pointer("/owner/web_rid")
                 .and_then(Value::as_str)
                 .filter(|web_rid| !web_rid.is_empty())
             {
                 self.web_rid = Some(web_rid.to_string());
+                if let Some(sec_uid) = self.sec_uid.clone() {
+                    self.sec_uid_cache
+                        .lock()
+                        .await
+                        .insert(web_rid.to_string(), sec_uid);
+                }
             }
-            room_info = response.pointer("/data/room").cloned();
         }
 
-        let Some(room_info) = room_info else {
+        let Some(room_info) = response.pointer("/data/room").cloned() else {
             return Ok(None);
         };
-        if room_info.get("status").and_then(Value::as_i64) != Some(2) {
+        if !room_is_live(&room_info) {
             return Ok(None);
         }
-        // 下播后抖音会在回放房间写入 finish_time（结束时间戳），且 reflow 回放流
-        // 的 URL 携带 rtm_expr_tag=reflow_room_info 标记，二者均表明直播已结束。
-        // 此时接口仍可能返回 status=2 与可拉取的回放流，需在此判定为未开播，
-        // 避免 monitor 循环误判"直播中"并反复录制垫片流。
-        if room_info
-            .get("finish_time")
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-            > 0
-        {
-            return Ok(None);
-        }
-        self.room_id = room_info
+        if let Some(room_id) = room_info
             .get("id_str")
             .and_then(Value::as_str)
-            .map(ToString::to_string);
+            .filter(|room_id| !room_id.is_empty())
+        {
+            self.room_id = Some(room_id.to_string());
+        }
         Ok(Some(room_info))
     }
 
@@ -400,11 +441,7 @@ impl<'a> DouyinLive<'a> {
                 .and_then(Value::as_str)
                 .filter(|url| !url.is_empty())
         {
-            let normalized = strip_only_audio_param(&url.replace("http://", "https://"));
-            if normalized.contains("rtm_expr_tag=reflow_room_info") {
-                return Err(LiveError::custom("抖音可用直播流为空"));
-            }
-            return Ok(normalized);
+            return Ok(strip_only_audio_param(&url.replace("http://", "https://")));
         }
 
         let quality_items = ["origin", "uhd", "hd", "sd", "ld", "md"];
@@ -446,8 +483,6 @@ impl<'a> DouyinLive<'a> {
             .and_then(Value::as_str)
             .filter(|url| !url.is_empty())
             .map(|url| url.replace("http://", "https://"))
-            // 回放流 URL 携带 reflow 标记，直播已结束，拒绝作为直播流返回
-            .filter(|url| !url.contains("rtm_expr_tag=reflow_room_info"))
             .ok_or_else(|| LiveError::custom("抖音可用直播流为空"))
     }
 
@@ -489,6 +524,28 @@ fn first_url(url_list: Option<&Value>) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// APP 接口的房间是否可判为正在直播。
+/// 在线时 APP 接口的 `finish_time` 会随请求时间刷新（实测接近服务器当前时间）；
+/// 下播/回放房间的 `finish_time` 则固定在过去的结束时刻，只有明显滞后才判为回放。
+fn room_is_live(room_info: &Value) -> bool {
+    if room_info.get("status").and_then(Value::as_i64) != Some(2) {
+        return false;
+    }
+    match room_info.get("finish_time").and_then(Value::as_i64) {
+        Some(finish_time) if finish_time > 0 => {
+            finish_time >= Utc::now().timestamp() - DOUYIN_FINISH_TIME_SLACK_SECS
+        }
+        _ => true,
+    }
+}
+
+/// 从 webcast/reflow 分享链接（或其 302 目标）解析 `(room_id, sec_user_id)`。
+fn parse_reflow_url(url: &str) -> Option<(String, Option<String>)> {
+    let room_id = capture(url, r"/reflow/(\d+)").or_else(|| capture(url, r"[?&]room_id=(\d+)"))?;
+    let sec_uid = capture(url, r"[?&]sec_user_id=([^&#]+)");
+    Some((room_id, sec_uid))
+}
+
 fn common_params() -> Vec<(String, String)> {
     vec![
         ("app_name".to_string(), "douyin_web".to_string()),
@@ -523,9 +580,12 @@ fn web_rid_from_live_url(url: &str) -> Option<String> {
     let mut path = url.split("douyin.com/").nth(1)?;
     path = path.split('?').next().unwrap_or(path);
     path = path.trim_start_matches('+');
-    // www.douyin.com/live/{web_rid} 与 live.douyin.com/{web_rid}
-    if let Some(rest) = path.strip_prefix("live/") {
-        path = rest;
+    // www.douyin.com/live/{web_rid}、www.douyin.com/follow/live/{web_rid} 与 live.douyin.com/{web_rid}
+    for prefix in ["follow/live/", "live/"] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            path = rest;
+            break;
+        }
     }
     let web_rid = path.split('/').next()?.trim();
     (!web_rid.is_empty()).then(|| web_rid.to_string())
@@ -1012,11 +1072,21 @@ mod tests {
     use super::*;
     use crate::downloader::live::{LiveCredentials, LiveOptions, LiveRequest, LiveStatus};
 
-    fn live<'a>(
-        quality: &str,
-        protocol: &str,
-        cache: &'a Mutex<Option<(String, Instant)>>,
-    ) -> DouyinLive<'a> {
+    struct TestCaches {
+        ttwid: Mutex<Option<(String, Instant)>>,
+        sec_uid: Mutex<HashMap<String, String>>,
+    }
+
+    impl TestCaches {
+        fn new() -> Self {
+            Self {
+                ttwid: Mutex::new(None),
+                sec_uid: Mutex::new(HashMap::new()),
+            }
+        }
+    }
+
+    fn live<'a>(quality: &str, protocol: &str, caches: &'a TestCaches) -> DouyinLive<'a> {
         DouyinLive {
             client: crate::http_client(),
             url: format!("{DOUYIN_LIVE_URL}123"),
@@ -1030,7 +1100,8 @@ mod tests {
             web_rid: None,
             room_id: None,
             sec_uid: None,
-            ttwid_cache: cache,
+            ttwid_cache: &caches.ttwid,
+            sec_uid_cache: &caches.sec_uid,
         }
     }
 
@@ -1046,8 +1117,8 @@ mod tests {
 
     #[test]
     fn stream_selection_falls_back_to_an_available_quality() {
-        let cache = Mutex::new(None);
-        let live = live("origin", "flv", &cache);
+        let caches = TestCaches::new();
+        let live = live("origin", "flv", &caches);
         let room = room(r#"{"data":{"uhd":{"main":{"flv":"http://cdn.example/uhd.flv"}}}}"#);
         assert_eq!(
             live.select_stream_url(&room).unwrap(),
@@ -1056,19 +1127,22 @@ mod tests {
     }
 
     #[test]
-    fn replay_streams_are_rejected_instead_of_recorded() {
-        let cache = Mutex::new(None);
-        let live = live("origin", "flv", &cache);
+    fn app_live_stream_with_reflow_tag_is_accepted() {
+        let caches = TestCaches::new();
+        let live = live("origin", "flv", &caches);
         let room = room(
             r#"{"data":{"origin":{"main":{"flv":"https://cdn.example/live.flv?rtm_expr_tag=reflow_room_info"}}}}"#,
         );
-        assert!(live.select_stream_url(&room).is_err());
+        assert_eq!(
+            live.select_stream_url(&room).unwrap(),
+            "https://cdn.example/live.flv?rtm_expr_tag=reflow_room_info"
+        );
     }
 
     #[test]
     fn stream_headers_always_include_required_referer() {
-        let cache = Mutex::new(None);
-        let mut live = live("origin", "flv", &cache);
+        let caches = TestCaches::new();
+        let mut live = live("origin", "flv", &caches);
         live.cookie = "sessionid=secret-douyin-session; ttwid=abc;".to_string();
         let headers = live.stream_headers();
         assert_eq!(headers.get("referer"), Some(&DOUYIN_LIVE_URL.to_string()));
@@ -1092,6 +1166,10 @@ mod tests {
         assert_eq!(
             web_rid_from_live_url("https://www.douyin.com/+68621666216"),
             Some("68621666216".into())
+        );
+        assert_eq!(
+            web_rid_from_live_url("https://www.douyin.com/follow/live/498340555061?x=1"),
+            Some("498340555061".into())
         );
     }
 
@@ -1184,15 +1262,18 @@ mod tests {
     }
 
     #[test]
-    fn true_origin_rejects_reflow_replay_and_strips_leading_only_audio() {
-        let cache = Mutex::new(None);
-        let mut live = live("origin", "flv", &cache);
+    fn true_origin_strips_leading_only_audio_and_keeps_reflow_tag() {
+        let caches = TestCaches::new();
+        let mut live = live("origin", "flv", &caches);
         live.douyin_true_origin = true;
 
-        let replay_room = room(
+        let live_room = room(
             r#"{"data":{"ao":{"main":{"flv":"http://cdn.example/live.flv?only_audio=1&rtm_expr_tag=reflow_room_info"}},"origin":{"main":{"flv":"http://cdn.example/live.flv?rtm_expr_tag=reflow_room_info"}}}}"#,
         );
-        assert!(live.select_stream_url(&replay_room).is_err());
+        assert_eq!(
+            live.select_stream_url(&live_room).unwrap(),
+            "https://cdn.example/live.flv?rtm_expr_tag=reflow_room_info"
+        );
 
         let sole_param_room =
             room(r#"{"data":{"ao":{"main":{"flv":"http://cdn.example/live.flv?only_audio=1"}}}}"#);
@@ -1211,10 +1292,73 @@ mod tests {
     }
 
     #[test]
+    fn room_liveness_uses_status_and_stale_finish_time_only() {
+        let now = Utc::now().timestamp();
+        // 在线：status=2，无 finish_time 或 finish_time 接近当前时间（接口会随请求刷新）
+        assert!(room_is_live(&json!({"status": 2})));
+        assert!(room_is_live(&json!({"status": 2, "finish_time": 0})));
+        assert!(room_is_live(&json!({"status": 2, "finish_time": now - 90})));
+        assert!(room_is_live(&json!({"status": 2, "finish_time": now + 60})));
+        // 已结束/回放：status=4 或 finish_time 固定在明显过去
+        assert!(!room_is_live(&json!({"status": 4, "finish_time": now})));
+        assert!(!room_is_live(&json!({"status": 2, "finish_time": now - 3600})));
+        assert!(!room_is_live(
+            &json!({"status": 2, "finish_time": now - DOUYIN_FINISH_TIME_SLACK_SECS - 1})
+        ));
+    }
+
+    #[test]
+    fn parse_reflow_url_extracts_room_and_optional_sec_uid() {
+        assert_eq!(
+            parse_reflow_url(
+                "https://webcast.amemv.com/douyin/webcast/reflow/7723101994021325622?did=x&sec_user_id=MS4wLjABAAAAabc&ecom=1"
+            ),
+            Some((
+                "7723101994021325622".to_string(),
+                Some("MS4wLjABAAAAabc".to_string())
+            ))
+        );
+        assert_eq!(
+            parse_reflow_url(
+                "https://webcast.amemv.com/douyin/webcast/reflow/7723101994021325622"
+            ),
+            Some(("7723101994021325622".to_string(), None))
+        );
+        assert_eq!(parse_reflow_url("https://live.douyin.com/123"), None);
+    }
+
+    #[tokio::test]
+    async fn webcast_reflow_url_resolves_without_network() {
+        let caches = TestCaches::new();
+        let mut live = live("origin", "flv", &caches);
+        live.url =
+            "https://webcast.amemv.com/douyin/webcast/reflow/7723101994021325622?sec_user_id=MS4wLjABAAAAabc"
+                .to_string();
+        assert!(live.resolve_room_keys().await.unwrap());
+        assert_eq!(live.room_id.as_deref(), Some("7723101994021325622"));
+        assert_eq!(live.sec_uid.as_deref(), Some("MS4wLjABAAAAabc"));
+
+        let mut bare = live_with_caches(&caches);
+        bare.url = "https://webcast.amemv.com/douyin/webcast/reflow/7723101994021325622".to_string();
+        assert!(bare.resolve_room_keys().await.unwrap());
+        assert_eq!(bare.room_id.as_deref(), Some("7723101994021325622"));
+        assert_eq!(bare.sec_uid, None);
+    }
+
+    fn live_with_caches<'a>(caches: &'a TestCaches) -> DouyinLive<'a> {
+        live("origin", "flv", caches)
+    }
+
+    #[test]
     fn douyin_matches_requires_start_anchor() {
         let plugin = Douyin::new();
         assert!(plugin.matches("https://live.douyin.com/123456"));
         assert!(plugin.matches("https://v.douyin.com/abc/"));
+        assert!(plugin.matches(
+            "https://webcast.amemv.com/douyin/webcast/reflow/7723101994021325622?sec_user_id=x"
+        ));
+        assert!(!plugin.matches("https://webcast.amemv.com/douyin/webcast/reflow/"));
+        assert!(!plugin.matches("https://webcast.amemv.com.evil.example/douyin/webcast/reflow/1"));
         assert!(!plugin.matches("https://example.com/?u=https://live.douyin.com/123456"));
         assert!(!plugin.matches("https://live.douyin.com.evil.example/123456"));
     }
