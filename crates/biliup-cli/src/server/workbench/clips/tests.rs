@@ -662,7 +662,7 @@ async fn quick_export_runs_in_the_background_and_failures_are_retryable() {
     );
     assert_eq!(done.error, None);
     let path = PathBuf::from(done.output_path.as_deref().unwrap());
-    let seq = file_seq(&pool, session, clip.id).await.unwrap();
+    let seq = clip.file_seq.expect("插入时就分配了序号");
     let stem = file_stem(session, seq);
     assert_eq!(seq, 1, "第一场的第一个切片");
     assert_eq!(stem, format!("{session}-1"));
@@ -696,8 +696,8 @@ async fn clip_file_sequence_restarts_in_the_next_session() {
     };
     let a = insert(&pool, first, &new("a")).await.unwrap();
     let b = insert(&pool, first, &new("b")).await.unwrap();
-    assert_eq!(file_seq(&pool, first, a.id).await.unwrap(), 1);
-    assert_eq!(file_seq(&pool, first, b.id).await.unwrap(), 2);
+    assert_eq!(a.file_seq, Some(1));
+    assert_eq!(b.file_seq, Some(2));
 
     let second = sqlx::query_scalar(
         "INSERT INTO stream_sessions (name, url, title, date, live_cover_path, started_at, ended_at)
@@ -707,7 +707,40 @@ async fn clip_file_sequence_restarts_in_the_next_session() {
     .await
     .unwrap();
     let c = insert(&pool, second, &new("c")).await.unwrap();
-    assert_eq!(file_seq(&pool, second, c.id).await.unwrap(), 1);
+    assert_eq!(c.file_seq, Some(1));
+}
+
+/// 序号在创建时分配、之后不变：删掉较早的切片后，后面切片的文件名主干不能前移，
+/// 否则重导出时会和别的切片仍在使用的产物撞名（清理按前缀删会把别人的文件一起删掉）。
+#[tokio::test]
+async fn clip_file_sequence_stays_put_when_an_earlier_clip_is_deleted() {
+    let (_dir, pool, session) = setup().await;
+    let new = |title: &str| NewClip {
+        marker_id: None,
+        in_ms: 0,
+        out_ms: 1000,
+        title: title.into(),
+        created_by: None,
+        created_at: 1,
+    };
+    let a = insert(&pool, session, &new("a")).await.unwrap();
+    let b = insert(&pool, session, &new("b")).await.unwrap();
+    let c = insert(&pool, session, &new("c")).await.unwrap();
+    assert_eq!(c.output_stem(), format!("{session}-3"));
+
+    assert!(delete(&pool, session, a.id).await.unwrap().is_some());
+    for kept in [&b, &c] {
+        let reloaded = get(&pool, kept.id).await.unwrap().expect("切片还在");
+        assert_eq!(reloaded.output_stem(), kept.output_stem());
+    }
+
+    // 新切片接着现有最大序号往后排
+    let d = insert(&pool, session, &new("d")).await.unwrap();
+    assert_eq!(d.file_seq, Some(4));
+    // 删掉的是最后一条时，它的产物已随删除清掉，序号才会被下一条复用
+    assert!(delete(&pool, session, d.id).await.unwrap().is_some());
+    let e = insert(&pool, session, &new("e")).await.unwrap();
+    assert_eq!(e.file_seq, Some(4));
 }
 
 #[tokio::test]
@@ -795,7 +828,7 @@ async fn cancelling_an_active_export_clears_exporting_state_and_restores_ready_w
 
     let session_dir = exports.dir(session);
     std::fs::create_dir_all(&session_dir).unwrap();
-    let stem = file_stem(session, file_seq(&pool, session, clip.id).await.unwrap());
+    let stem = clip.output_stem();
     let half = session_dir.join(format!("{stem}.flv.part"));
     std::fs::write(&half, b"partial").unwrap();
 

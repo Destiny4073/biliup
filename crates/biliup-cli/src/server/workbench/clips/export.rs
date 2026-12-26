@@ -197,17 +197,6 @@ impl ClipExports {
         self.root.join(session_id.to_string())
     }
 
-    /// 切片产物文件名主干：场次-当前场次内序号。
-    pub(crate) async fn clip_stem(&self, session_id: i64, id: i64) -> String {
-        match super::file_seq(&self.pool, session_id, id).await {
-            Ok(seq) => super::file_stem(session_id, seq),
-            Err(e) => {
-                warn!(clip = id, error = %e, "查询切片序号失败，文件名退回切片 id");
-                super::file_stem(session_id, id)
-            }
-        }
-    }
-
     /// 正在导出的切片的进度。
     pub fn progress(&self, id: i64) -> Option<Progress> {
         lock(&self.jobs)
@@ -318,7 +307,7 @@ impl ClipExports {
             None => false,
         };
         let now = now_ms();
-        let stem = self.clip_stem(clip.session_id, id).await;
+        let stem = clip.output_stem();
         if existing_ready {
             self.remove_part_outputs(clip.session_id, id, Some(&stem))
                 .await;
@@ -380,7 +369,7 @@ impl ClipExports {
     async fn run(&self, clip: Clip, quality: QualityPreset, progress: Arc<Mutex<Progress>>) {
         let mode = clip.mode.unwrap_or(Mode::Quick);
         let started = std::time::Instant::now();
-        let stem = self.clip_stem(clip.session_id, clip.id).await;
+        let stem = clip.output_stem();
         self.remove_outputs(clip.session_id, clip.id, Some(&stem))
             .await;
         let result = self.export(&clip, mode, quality, &progress, &stem).await;
@@ -837,6 +826,7 @@ mod mp4_cleanup_tests {
             created_at: 1,
             updated_at: 1,
             published_at: None,
+            file_seq: None,
         }
     }
 

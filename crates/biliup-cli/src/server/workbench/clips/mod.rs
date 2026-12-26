@@ -141,6 +141,9 @@ pub struct Clip {
     pub created_by: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// 产物文件名用的序号：同场次内创建时分配，之后不变（删掉别的切片不影响它）。
+    /// 测试里直接写 SQL 插入的行可能没有。
+    pub file_seq: Option<i64>,
 }
 
 impl Clip {
@@ -175,6 +178,7 @@ impl Clip {
             created_by: row.try_get("created_by")?,
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
+            file_seq: row.try_get("file_seq")?,
         })
     }
 
@@ -184,6 +188,11 @@ impl Clip {
             .as_deref()
             .and_then(|p| p.rsplit(['/', '\\']).next())
     }
+
+    /// 产物文件名的主干：`<场次>-<序号>`；没有序号的行退回 `<场次>-<id>`，同样不会复用。
+    pub fn output_stem(&self) -> String {
+        file_stem(self.session_id, self.file_seq.unwrap_or(self.id))
+    }
 }
 
 /// 切片产物文件名的主干：`<场次>-<场次内序号>`。
@@ -191,19 +200,10 @@ pub fn file_stem(session_id: i64, seq: i64) -> String {
     format!("{session_id}-{seq}")
 }
 
-/// 切片在当前场次里的序号：按创建顺序（id 递增）从 1 开始。
-pub async fn file_seq(pool: &ConnectionPool, session_id: i64, id: i64) -> sqlx::Result<i64> {
-    sqlx::query_scalar("SELECT COUNT(*) FROM clips WHERE session_id = ? AND id <= ?")
-        .bind(session_id)
-        .bind(id)
-        .fetch_one(pool)
-        .await
-}
-
 const COLUMNS: &str = "id, session_id, marker_id, in_ms, out_ms, cut_in_ms, cut_out_ms, mode, \
      active_render_id, title, state, output_path, output_bytes, duration_ms, error, template_id, \
      studio_override, archive_bvid, published_at, submit_state, submit_job, submit_started_at, \
-     created_by, created_at, updated_at";
+     created_by, created_at, updated_at, file_seq";
 
 /// 引用分段时用的名义。
 pub fn pin_owner(id: i64) -> String {
@@ -236,9 +236,12 @@ pub async fn insert_in(
     session_id: i64,
     clip: &NewClip,
 ) -> sqlx::Result<Clip> {
+    // 文件名序号在这里一次分配：取同场次现有最大序号加一，写在同一条 INSERT 里，
+    // 读取和写入同处一个写事务，并发插入也不会拿到同一个序号。
     let sql = format!(
-        "INSERT INTO clips (session_id, marker_id, in_ms, out_ms, title, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING {COLUMNS}"
+        "INSERT INTO clips (session_id, marker_id, in_ms, out_ms, title, created_by, created_at, updated_at, file_seq)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(file_seq), 0) + 1 FROM clips WHERE session_id = ?))
+         RETURNING {COLUMNS}"
     );
     let row = sqlx::query(&sql)
         .bind(session_id)
@@ -249,6 +252,7 @@ pub async fn insert_in(
         .bind(clip.created_by)
         .bind(clip.created_at)
         .bind(clip.created_at)
+        .bind(session_id)
         .fetch_one(&mut *conn)
         .await?;
     let clip = Clip::from_row(&row)?;

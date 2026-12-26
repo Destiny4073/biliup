@@ -464,7 +464,7 @@ pub async fn update_clip(
     match clips::update(&pool, before.session_id, cid, &changes, now).await {
         Ok(UpdateOutcome::Updated(mut clip)) => {
             if before.output_path.is_some() && clip.output_path.is_none() {
-                let stem = exports.clip_stem(before.session_id, cid).await;
+                let stem = before.output_stem();
                 exports
                     .remove_outputs(before.session_id, cid, Some(&stem))
                     .await;
@@ -518,7 +518,6 @@ pub async fn delete_clip(
         Ok(None) => return clip_not_found(),
         Err(e) => return internal(e),
     };
-    let stem = exports.clip_stem(owner, cid).await;
     match session_groups::view_offset(&pool, id, owner).await {
         Ok(Some(_)) => {}
         Ok(None) => return clip_not_found(),
@@ -547,6 +546,8 @@ pub async fn delete_clip(
     match clips::delete(&pool, owner, cid).await {
         Ok(Some(deleted)) => {
             exports.cancel(cid).await;
+            // 序号随行一起带回来：删掉之后再算会得到别人的序号
+            let stem = deleted.output_stem();
             exports
                 .remove_outputs(deleted.session_id, deleted.id, Some(&stem))
                 .await;
@@ -720,7 +721,7 @@ pub async fn download_clip(
         .and_then(|e| e.to_str())
         .unwrap_or("bin")
         .to_ascii_lowercase();
-    let stem = exports.clip_stem(clip.session_id, clip.id).await;
+    let stem = clip.output_stem();
     let name = download_name(&clip, &extension, &stem);
     let mut response = serve_sandboxed_file(&path, request).await;
     if let Some(value) =
