@@ -527,6 +527,12 @@ fn first_url(url_list: Option<&Value>) -> Option<String> {
 /// APP 接口的房间是否可判为正在直播。
 /// 在线时 APP 接口的 `finish_time` 会随请求时间刷新（实测接近服务器当前时间）；
 /// 下播/回放房间的 `finish_time` 则固定在过去的结束时刻，只有明显滞后才判为回放。
+///
+/// 2026-12-27 实测（APP `reflow/info`，对照响应里的服务器时间 `extra.now`）：
+/// - 在播：`status = 2`，`finish_time` 每次采样都在前进，落后服务器时间 7–18 秒；
+/// - 下播后：web enter 1 秒后即报「直播已结束」，150 秒时 `status` 已为 4，
+///   `finish_time` 定格在下播时刻，各清晰度的回放流地址仍然会返回；
+/// - 下播后头 150 秒内 `status` 由 2 变 4 的确切时刻未直接观测到。
 fn room_is_live(room_info: &Value) -> bool {
     if room_info.get("status").and_then(Value::as_i64) != Some(2) {
         return false;
