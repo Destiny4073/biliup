@@ -77,7 +77,8 @@ function comments(xml: string): Comment[] {
       if (start - row.at > MAX_DELAY_MS) continue
       row.lane = lane
       row.start = start
-      free[lane] = start + 600
+      // 固定弹幕显示满 FIXED_MS 才让出轨道，同轨前后两条不会叠在一起
+      free[lane] = start + FIXED_MS
     }
     result.push(row)
   }

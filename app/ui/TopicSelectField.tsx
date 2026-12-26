@@ -18,6 +18,9 @@ interface TopicOption {
   isActivity: boolean
 }
 
+/** 关键词搜索的防抖时间：连续输入只发最后一次请求 */
+const SEARCH_DEBOUNCE_MS = 300
+
 /** 活动属性的话题排前面；同组内按播放量 arc_play_vv 从高到低排（活动话题的 1 也高于非活动话题的 1 亿）。 */
 function sortTopics(topics: TopicOption[]): TopicOption[] {
   return [...topics].sort((a, b) => {
@@ -178,6 +181,7 @@ export default function TopicSelectField() {
   useEffect(() => {
     if (!open || composing) return
     let cancelled = false
+    const controller = new AbortController()
     const keyword = query.trim()
     const defaultKey = `${tidChild}|${tidParent ?? ''}|${titleValue}`
 
@@ -204,13 +208,17 @@ export default function TopicSelectField() {
             params.set('type_pid', String(tidParent))
           }
           options = normalizeTopicList(
-            await fetcher(`/bili/archive/topic/list?${params.toString()}`)
+            await fetcher(`/bili/archive/topic/list?${params.toString()}`, {
+              signal: controller.signal,
+            })
           )
           if (!cancelled) defaultCacheRef.current.set(defaultKey, options)
         } else {
           const params = new URLSearchParams({ keywords: keyword })
           options = normalizeTopicSearch(
-            await fetcher(`/bili/archive/topic/search?${params.toString()}`)
+            await fetcher(`/bili/archive/topic/search?${params.toString()}`, {
+              signal: controller.signal,
+            })
           )
         }
         if (!cancelled) {
@@ -227,11 +235,19 @@ export default function TopicSelectField() {
       }
     }
 
-    // 输入法组合输入（输入 yuanshen 选词期间）不搜索，等选词落下后再搜；
-    // 每落下一次输入触发一次搜索，旧请求返回时已标记 cancelled，不会覆盖新结果
-    load()
+    // 输入法组合输入（输入 yuanshen 选词期间）不搜索，等选词落下后再搜。
+    // 默认列表打开即取；关键词搜索防抖，连续输入只发最后一次。
+    // 关闭下拉或输入变化时中止未完成的请求；旧请求返回时已标记 cancelled，不会覆盖新结果
+    const timer = keyword
+      ? window.setTimeout(() => {
+          void load()
+        }, SEARCH_DEBOUNCE_MS)
+      : null
+    if (timer === null) void load()
     return () => {
       cancelled = true
+      if (timer !== null) window.clearTimeout(timer)
+      controller.abort()
     }
   }, [open, query, composing, tidChild, tidParent, titleValue])
 

@@ -83,8 +83,16 @@ export default function FleetTemplateEditor({
 }) {
   const labelPosition = usePageLabelPosition()
   const api = useRef<FormApi>(undefined)
-  const { typeTree, isLoading } = useTypeTree()
-  const { humanType2List, isLoading: humanType2Loading } = useHumanType2List()
+  const { typeTree, isError: typeTreeError, isLoading } = useTypeTree()
+  const {
+    humanType2List,
+    isError: humanType2Error,
+    isLoading: humanType2Loading,
+  } = useHumanType2List()
+  // 控制面可能没有本机 B 站账号，分区接口必然失败；SWR 重试期间会把 isLoading 重新置为 true，
+  // 出错后不再按加载态处理，否则整页会在 Spin 和表单之间反复闪烁、丢掉正在填写的内容
+  const partitionLoading =
+    (isLoading && !typeTreeError) || (humanType2Loading && !humanType2Error)
   const { plainHumanType2 } = resolveTemplateHumanType2Field(
     template?.human_type2,
     humanType2List,
@@ -172,9 +180,9 @@ export default function FleetTemplateEditor({
       back={FLEET_TEMPLATES_BACK}
       okText={template ? '保存模板' : '创建模板'}
       okIcon={template ? undefined : <IconPlusCircle />}
-      onOk={isLoading || humanType2Loading ? undefined : save}
+      onOk={partitionLoading ? undefined : save}
     >
-      {isLoading || humanType2Loading ? (
+      {partitionLoading ? (
         <div className={styles.dialogCenter}>
           <Spin />
         </div>

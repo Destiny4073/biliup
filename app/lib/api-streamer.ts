@@ -127,7 +127,7 @@ export interface StudioEntity {
 	user_cookie: string;
 	copyright: number;
 	copyright_source: string;
-tid: number;
+	tid: number;
 	/** 新版分区 human_type2（可选，与旧版 tid 可同时设置） */
 	human_type2?: number | null;
 	creation_statement_id?: number | null;
@@ -172,7 +172,7 @@ tid: number;
 	up_selection_reply: number;
 	up_close_reply: number;
 	up_close_danmu: number;
-		credits: Credit[];
+	credits: Credit[];
 	uploader: string | null;
 	extra_fields?: string;
 }
