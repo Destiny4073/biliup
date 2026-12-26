@@ -5,7 +5,7 @@ import React, { useState, useRef, useEffect, type ReactNode } from "react";
 import { timecode } from "@/app/lib/editor/state/format";
 import { type MediaItem, useApp, actions, getState, activeAnalyses, thumbUrl, filmstripUrl, waveformUrl, mediaUrl, proxyOf, proxyUrl, projectOf } from "@/app/lib/editor/state/store";
 import { planReplaceMarks } from "@/app/ui/editor/timeline/replace";
-import { useProxiesOn } from "@/app/ui/editor/settings/proxies";
+import { useProxiesDisabled, useProxiesOn } from "@/app/ui/editor/settings/proxies";
 import { beginEditorDrag, endEditorDrag } from "@/app/ui/editor/timeline/dnd";
 import { openMenu } from "@/app/ui/editor/timeline/ContextMenu";
 import { RenameField } from "@/app/ui/editor/timeline/RenameField";
@@ -119,8 +119,8 @@ export function MediaTile({ item, fps, online, used, selected, onSelect, onRemov
       { id: "media-replace-range", get label() { return editorText("Replace In to Out with this"); }, disabled: !editable || !replaceMarks, run: () => void replaceMarks?.() },
       ...(session ? [{ id: "media-replace-file", get label() { return editorText("Replace file"); }, disabled: !online || !app.biliupCanEdit || !!app.biliupDirty, run: () => setReplacement({ session, target: item }) }] : []),
       { id: "media-rename", get label() { return editorText("Rename"); }, disabled: !editable, run: () => setRenaming(true) },
-      ...(proxy&&(proxy.phase==='queued'||proxy.phase==='running')?[{id:'proxy-cancel',get label(){return editorText('Cancel proxy')},disabled:!online||!app.biliupCanEdit,run:()=>void actions.cancelProxy(item.id)}]:[]),
-      ...(proxy&&(proxy.phase==='failed'||proxy.phase==='cancelled')?[{id:'proxy-retry',get label(){return editorText('Retry proxy')},disabled:!online||!app.biliupCanEdit,run:()=>void actions.retryProxy(item.id)}]:[]),
+      ...(proxy&&!proxiesDisabled&&(proxy.phase==='queued'||proxy.phase==='running')?[{id:'proxy-cancel',get label(){return editorText('Cancel proxy')},disabled:!online||!app.biliupCanEdit,run:()=>void actions.cancelProxy(item.id)}]:[]),
+      ...(proxy&&!proxiesDisabled&&(proxy.phase==='failed'||proxy.phase==='cancelled')?[{id:'proxy-retry',get label(){return editorText('Retry proxy')},disabled:!online||!app.biliupCanEdit,run:()=>void actions.retryProxy(item.id)}]:[]),
       ...(failedRestore?[{id:'analysis-restore-retry',get label(){return editorText('Retry analyses')},disabled:!online||!app.biliupCanEdit,run:()=>void actions.retryAnalyses(item.id,failedRestore.id)}]:[]),
       "-",
       { id: "media-remove", get label() { return editorText("Remove from project"); }, shortcut: displayKey('⌫'), danger: true, disabled: !editable, run: onRemove },
@@ -140,6 +140,7 @@ export function MediaTile({ item, fps, online, used, selected, onSelect, onRemov
   // D212: the preview proxy of heavy footage (made in the background after import).
   const proxy = proxyOf(app, item);
   const proxiesOn = useProxiesOn();
+  const proxiesDisabled = useProxiesDisabled();
   // F26 (D168): hovering a video's thumbnail scrubs through it (one muted video, only while hovered).
   const [scrub, setScrub] = useState<number | undefined>(undefined);
   const canScrub = item.kind === "video" && !!seconds && !renaming;
@@ -235,7 +236,7 @@ export function MediaTile({ item, fps, online, used, selected, onSelect, onRemov
             <Sparkles />
           </span>
         )}
-        {proxy && !generated && (
+        {proxy && !generated && !proxiesDisabled && (
           <span
             className={`tile-proxy ${proxy.phase}`}
             data-testid="media-proxy"

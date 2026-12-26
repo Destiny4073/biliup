@@ -87,6 +87,18 @@ fn io_message(e: &io::Error) -> String {
     format!("读写文件出错：{e}")
 }
 
+/// 清理产物时按文件名前缀匹配：新文件名是 `<场次>-<序号>`，同时兼容升级前的 `<id>`。
+fn output_prefixes(id: i64, stem: Option<&str>) -> Vec<String> {
+    let mut prefixes = vec![format!("{id}.")];
+    if let Some(stem) = stem {
+        let prefix = format!("{stem}.");
+        if !prefixes.contains(&prefix) {
+            prefixes.push(prefix);
+        }
+    }
+    prefixes
+}
+
 fn plan_message(e: PlanError) -> String {
     match e {
         PlanError::Unavailable(message) => message,
@@ -185,6 +197,17 @@ impl ClipExports {
         self.root.join(session_id.to_string())
     }
 
+    /// 切片产物文件名主干：场次-当前场次内序号。
+    pub(crate) async fn clip_stem(&self, session_id: i64, id: i64) -> String {
+        match super::file_seq(&self.pool, session_id, id).await {
+            Ok(seq) => super::file_stem(session_id, seq),
+            Err(e) => {
+                warn!(clip = id, error = %e, "查询切片序号失败，文件名退回切片 id");
+                super::file_stem(session_id, id)
+            }
+        }
+    }
+
     /// 正在导出的切片的进度。
     pub fn progress(&self, id: i64) -> Option<Progress> {
         lock(&self.jobs)
@@ -276,14 +299,14 @@ impl ClipExports {
             Err(e) => {
                 warn!(clip = id, error = %e, "查询导出中断切片状态失败");
                 if let Some(sid) = session_id {
-                    self.remove_outputs(sid, id).await;
+                    self.remove_outputs(sid, id, None).await;
                 }
                 return false;
             }
         };
         let Some(clip) = current else {
             if let Some(sid) = session_id {
-                self.remove_outputs(sid, id).await;
+                self.remove_outputs(sid, id, None).await;
             }
             return false;
         };
@@ -295,8 +318,10 @@ impl ClipExports {
             None => false,
         };
         let now = now_ms();
+        let stem = self.clip_stem(clip.session_id, id).await;
         if existing_ready {
-            self.remove_part_outputs(clip.session_id, id).await;
+            self.remove_part_outputs(clip.session_id, id, Some(&stem))
+                .await;
             match super::restore_ready_export(&self.pool, id, now).await {
                 Ok(changed) => changed,
                 Err(e) => {
@@ -305,7 +330,7 @@ impl ClipExports {
                 }
             }
         } else {
-            self.remove_outputs(clip.session_id, id).await;
+            self.remove_outputs(clip.session_id, id, Some(&stem)).await;
             match super::fail_export(&self.pool, id, reason, now).await {
                 Ok(changed) => changed,
                 Err(e) => {
@@ -316,16 +341,16 @@ impl ClipExports {
         }
     }
 
-    async fn remove_part_outputs(&self, session_id: i64, id: i64) {
+    async fn remove_part_outputs(&self, session_id: i64, id: i64, stem: Option<&str>) {
         let dir = self.dir(session_id);
         let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
             return;
         };
-        let prefix = format!("{id}.");
+        let prefixes = output_prefixes(id, stem);
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name();
             let text = name.to_string_lossy();
-            if text.starts_with(&prefix)
+            if prefixes.iter().any(|prefix| text.starts_with(prefix))
                 && text.ends_with(".part")
                 && let Err(e) = tokio::fs::remove_file(entry.path()).await
             {
@@ -335,14 +360,16 @@ impl ClipExports {
     }
 
     /// 删掉切片的全部产物（含半成品和下载用的 MP4）。
-    pub async fn remove_outputs(&self, session_id: i64, id: i64) {
+    pub async fn remove_outputs(&self, session_id: i64, id: i64, stem: Option<&str>) {
         let dir = self.dir(session_id);
         let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
             return;
         };
-        let prefix = format!("{id}.");
+        let prefixes = output_prefixes(id, stem);
         while let Ok(Some(entry)) = entries.next_entry().await {
-            if entry.file_name().to_string_lossy().starts_with(&prefix)
+            if prefixes
+                .iter()
+                .any(|prefix| entry.file_name().to_string_lossy().starts_with(prefix))
                 && let Err(e) = tokio::fs::remove_file(entry.path()).await
             {
                 warn!(path = %entry.path().display(), error = %e, "删除切片文件失败");
@@ -353,8 +380,10 @@ impl ClipExports {
     async fn run(&self, clip: Clip, quality: QualityPreset, progress: Arc<Mutex<Progress>>) {
         let mode = clip.mode.unwrap_or(Mode::Quick);
         let started = std::time::Instant::now();
-        self.remove_outputs(clip.session_id, clip.id).await;
-        let result = self.export(&clip, mode, quality, &progress).await;
+        let stem = self.clip_stem(clip.session_id, clip.id).await;
+        self.remove_outputs(clip.session_id, clip.id, Some(&stem))
+            .await;
+        let result = self.export(&clip, mode, quality, &progress, &stem).await;
         let now = now_ms();
         match result {
             Ok(done) => {
@@ -372,7 +401,8 @@ impl ClipExports {
             }
             Err(message) => {
                 warn!(clip = clip.id, mode = mode.as_str(), %message, "切片导出失败");
-                self.remove_outputs(clip.session_id, clip.id).await;
+                self.remove_outputs(clip.session_id, clip.id, Some(&stem))
+                    .await;
                 if let Err(e) = super::fail_export(&self.pool, clip.id, &message, now).await {
                     warn!(clip = clip.id, error = %e, "记录切片导出失败原因时出错");
                 }
@@ -386,6 +416,7 @@ impl ClipExports {
         mode: Mode,
         quality: QualityPreset,
         progress: &Arc<Mutex<Progress>>,
+        stem: &str,
     ) -> Result<Exported, String> {
         let slots = match mode {
             Mode::Quick => &self.quick,
@@ -447,19 +478,22 @@ impl ClipExports {
             .await
             .map_err(|e| io_message(&e))?;
         match mode {
-            Mode::Quick => self.quick_cut(clip, &plan, &dir, progress).await,
-            Mode::Precise => self.precise_cut(clip, &plan, &dir, quality, progress).await,
+            Mode::Quick => self.quick_cut(&plan, &dir, progress, stem).await,
+            Mode::Precise => {
+                self.precise_cut(clip, &plan, &dir, quality, progress, stem)
+                    .await
+            }
         }
     }
 
     async fn quick_cut(
         &self,
-        clip: &Clip,
         plan: &Plan,
         dir: &Path,
         progress: &Arc<Mutex<Progress>>,
+        stem: &str,
     ) -> Result<Exported, String> {
-        let name = format!("{}.{}", clip.id, remux::extension(plan.container));
+        let name = format!("{stem}.{}", remux::extension(plan.container));
         let part = dir.join(format!("{name}.part"));
         let target = dir.join(&name);
         let total = plan.bytes().max(1);
@@ -492,6 +526,7 @@ impl ClipExports {
         dir: &Path,
         quality: QualityPreset,
         progress: &Arc<Mutex<Progress>>,
+        stem: &str,
     ) -> Result<Exported, String> {
         let cut_in = clip.in_ms.max(plan.cut_in_ms);
         let cut_out = clip.out_ms.min(plan.cut_out_ms);
@@ -500,7 +535,7 @@ impl ClipExports {
         if to <= from {
             return Err("所选范围里没有录像画面，换个范围再剪".into());
         }
-        let name = format!("{}.mp4", clip.id);
+        let name = format!("{stem}.mp4");
         let part = dir.join(format!("{name}.part"));
         let target = dir.join(&name);
         *lock(progress) = Progress {

@@ -1,6 +1,7 @@
 import {apiFetch,handleResponse} from '../api-streamer'
 import type {ProxyState} from './contracts'
 import type {EditorStore} from './project-store'
+import {proxiesDisabled} from '@/app/ui/editor/settings/proxies'
 
 /** One project's background preview cache. Closing a tab does not cancel another user's work. */
 export class ProjectProxies {
@@ -31,18 +32,31 @@ export class ProjectProxies {
   }
   private async poll(){
     try{
-      const sync=this.canEdit()&&(this.dirty||Date.now()-this.lastSync>=15000)
-      this.dirty=false
+      const disabled=proxiesDisabled()
+      const sync=!disabled&&this.canEdit()&&(this.dirty||Date.now()-this.lastSync>=15000)
+      if(!disabled)this.dirty=false
       const response=await apiFetch(this.url(),{method:sync?'POST':'GET',signal:this.signal()})
       await handleResponse(response)
-      const proxies=await response.json() as ProxyState[]
+      let proxies=await response.json() as ProxyState[]
       if(sync)this.lastSync=Date.now()
+      if(disabled&&this.canEdit()){
+        const active=proxies.filter(proxy=>proxy.phase==='queued'||proxy.phase==='running')
+        if(active.length){
+          await Promise.allSettled(active.map(async proxy=>{
+            const reply=await apiFetch(`${this.url()}/${encodeURIComponent(proxy.mediaId)}/cancel`,{method:'POST',signal:this.signal()})
+            await handleResponse(reply)
+          }))
+          const cancelling=new Set(active.map(proxy=>proxy.mediaId))
+          proxies=proxies.map(proxy=>cancelling.has(proxy.mediaId)?{...proxy,phase:'cancelled' as const,waiting:undefined,progress:0}:proxy)
+        }
+      }
       if(!this.closed&&JSON.stringify(proxies)!==JSON.stringify(this.store.getSnapshot().proxies))this.store.set({proxies})
     }catch{/* Original media remains usable; explicit cancel/retry actions report errors. */}
   }
   async action(mediaId:string,kind:'cancel'|'retry'){
     if(this.closed)throw new Error('工程已关闭')
     if(!this.canEdit())throw new Error('当前账号没有剪辑权限')
+    if(proxiesDisabled()&&kind==='retry')return this.list()
     const response=await apiFetch(`${this.url()}/${encodeURIComponent(mediaId)}/${kind}`,{method:'POST',signal:this.signal()})
     await handleResponse(response)
     // Wait for any older poll before publishing the response to this action.

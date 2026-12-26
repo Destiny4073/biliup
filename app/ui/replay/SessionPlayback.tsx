@@ -1,5 +1,5 @@
 'use client'
-import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type CSSProperties } from 'react'
 import dynamic from 'next/dynamic'
 import useSWR from 'swr'
 import { Button, Spin, Tag, Toast } from '@douyinfe/semi-ui'
@@ -91,10 +91,15 @@ export default function SessionPlayback({
   const [request, setRequest] = useState<(PlaybackRequest & { id: number }) | null>(null)
   const [scrub, setScrub] = useState<number | null>(null)
   const fileVideo = useRef<HTMLVideoElement | null>(null)
+  const mediaVideo = useRef<HTMLVideoElement | null>(null)
+  const mediaVolumeCleanup = useRef<(() => void) | null>(null)
+  const volumeRef = useRef(0.7)
+  const volumeChosen = useRef(false)
   const [filePaused, setFilePaused] = useState(false)
   const [useFile, setUseFile] = useState(false)
   const [notice, setNotice] = useState('')
   const [muted, setMuted] = useState(true)
+  const [volume, setVolume] = useState(0.7)
   const [chat, setChat] = useState(true)
   const viewport = useRef<HTMLDivElement>(null)
   const [seen, setSeen] = useState(false)
@@ -136,6 +141,34 @@ export default function SessionPlayback({
     const listener = (event: KeyboardEvent) => onKey(event)
     window.addEventListener('keydown', listener)
     return () => window.removeEventListener('keydown', listener)
+  }, [])
+  const attachMedia = useCallback((video: HTMLVideoElement) => {
+    mediaVolumeCleanup.current?.()
+    mediaVideo.current = video
+    const sync = () => {
+      const next = Math.min(1, Math.max(0, video.volume))
+      volumeRef.current = next
+      setVolume(next)
+    }
+    video.addEventListener('volumechange', sync)
+    mediaVolumeCleanup.current = () => video.removeEventListener('volumechange', sync)
+    if (volumeChosen.current) video.volume = volumeRef.current
+    sync()
+  }, [])
+  useEffect(
+    () => () => {
+      mediaVolumeCleanup.current?.()
+      mediaVolumeCleanup.current = null
+      mediaVideo.current = null
+    },
+    []
+  )
+  const changeVolume = useCallback((value: number) => {
+    const next = Math.min(1, Math.max(0, value))
+    volumeChosen.current = true
+    volumeRef.current = next
+    setVolume(next)
+    if (mediaVideo.current) mediaVideo.current.volume = next
   }, [])
   const start = useCallback((s: SegmentView, from: number) => {
     setWaitingAfter(null)
@@ -182,6 +215,105 @@ export default function SessionPlayback({
     }),
     [data?.segments]
   )
+  const mediaPlay = useEffectEvent(() => {
+    if (!data || !canPlay) return
+    const file = fileVideo.current
+    if (useFile && request && file?.isConnected) {
+      if (file.paused) void file.play().catch(() => setNotice('请点击播放器重试'))
+      return
+    }
+    if (request !== null || waitingAfter !== null) return
+    seek(position >= data.duration_ms ? 0 : position)
+  })
+  const mediaPause = useEffectEvent(() => {
+    const file = fileVideo.current
+    if (useFile && request && file?.isConnected) {
+      file.pause()
+      return
+    }
+    setRequest(null)
+    setWaitingAfter(null)
+    setNotice('')
+  })
+  const mediaSeekBy = useEffectEvent((delta: number) => {
+    if (!data || !canPlay) return
+    const total = data.duration_ms
+    seek(Math.max(0, Math.min(Math.min(position, total) + delta, total)))
+  })
+  const mediaStepSegment = useEffectEvent((direction: -1 | 1) => {
+    if (!data || !canPlay) return
+    const list = data.segments.filter(playable)
+    if (!list.length) return
+    const total = data.duration_ms
+    const now = Math.min(position, total)
+    const index = list.findIndex(s => s.start_ms <= now && now < segmentEnd(s))
+    const target =
+      direction > 0
+        ? index >= 0
+          ? list[index + 1]
+          : list.find(s => s.start_ms > now)
+        : index >= 0
+          ? list[index - 1]
+          : [...list].reverse().find(s => s.start_ms < now)
+    if (target) seek(target.start_ms)
+  })
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
+    const media = navigator.mediaSession
+    media.setActionHandler('play', () => mediaPlay())
+    media.setActionHandler('pause', () => mediaPause())
+    media.setActionHandler('seekbackward', () => mediaSeekBy(-JUMP_MS))
+    media.setActionHandler('seekforward', () => mediaSeekBy(JUMP_MS))
+    media.setActionHandler('previoustrack', () => mediaStepSegment(-1))
+    media.setActionHandler('nexttrack', () => mediaStepSegment(1))
+    return () => {
+      for (const action of [
+        'play',
+        'pause',
+        'seekbackward',
+        'seekforward',
+        'previoustrack',
+        'nexttrack',
+      ] as const) {
+        media.setActionHandler(action, null)
+      }
+      media.metadata = null
+      media.playbackState = 'none'
+    }
+  }, [])
+  useEffect(() => {
+    if (!data || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
+    const artwork =
+      data.poster_ms == null
+        ? []
+        : [{ src: new URL(thumbUrl(session, data.poster_ms, 512), window.location.href).href }]
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: data.title || data.streamer_name,
+      artist: data.streamer_name,
+      artwork,
+    })
+  }, [data?.title, data?.streamer_name, data?.poster_ms, session])
+  const mediaDuration = data?.duration_ms ?? 0
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
+    if (!(mediaDuration > 0) || !Number.isFinite(mediaDuration)) return
+    const duration = mediaDuration / 1000
+    const current = Math.min(Math.max(0, position), mediaDuration) / 1000
+    try {
+      navigator.mediaSession.setPositionState({
+        duration,
+        playbackRate: 1,
+        position: Math.min(current, duration),
+      })
+    } catch {
+      /* Browsers may reject position state before media is ready. */
+    }
+  }, [mediaDuration, position])
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
+    const active = (request !== null && !(useFile && filePaused)) || waitingAfter !== null
+    navigator.mediaSession.playbackState = active ? 'playing' : 'paused'
+  }, [request, useFile, filePaused, waitingAfter])
   if (!data)
     return (
       <div className={styles.emptyState}>
@@ -391,9 +523,24 @@ export default function SessionPlayback({
                 {clock(displayTime)} <small>/ {clock(duration)}</small>
               </span>
               <span className={styles.spacer} />
-              <IconButton label={muted ? '开启声音' : '静音'} onClick={() => setMuted(!muted)}>
-                {muted ? <VolumeX /> : <Volume2 />}
-              </IconButton>
+              <span className={styles.volumeControl}>
+                <input
+                  type="range"
+                  className={styles.volume}
+                  aria-label="音量"
+                  aria-valuetext={`${Math.round(volume * 100)}%`}
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={volume}
+                  disabled={!canPlay || !hasMedia}
+                  style={{ '--volume': `${volume * 100}%` } as CSSProperties}
+                  onChange={e => changeVolume(Number(e.currentTarget.value))}
+                />
+                <IconButton label={muted ? '开启声音' : '静音'} onClick={() => setMuted(!muted)}>
+                  {muted ? <VolumeX /> : <Volume2 />}
+                </IconButton>
+              </span>
               {hasDanmaku && (
                 <IconButton label="弹幕" aria-pressed={chat} onClick={() => setChat(!chat)}>
                   <Captions />
@@ -419,6 +566,7 @@ export default function SessionPlayback({
               <FilePlayback
                 onMedia={v => {
                   fileVideo.current = v
+                  attachMedia(v)
                 }}
                 onPaused={setFilePaused}
                 muted={muted}
@@ -439,6 +587,7 @@ export default function SessionPlayback({
               onPaused={() => {
                 if (request) pause()
               }}
+              onMedia={attachMedia}
               session={session}
               request={request}
               muted={muted}

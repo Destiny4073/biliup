@@ -175,6 +175,84 @@
   align-items: center;
   gap: 4px;
 }
+.volumeControl {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.volume {
+  --volume: 0%;
+  appearance: none;
+  box-sizing: border-box;
+  flex: none;
+  min-width: 0;
+  width: 0;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+  background: transparent;
+  cursor: pointer;
+  touch-action: none;
+  transition:
+    width var(--biliup-duration-fast, 120ms) var(--biliup-ease-standard, ease),
+    margin var(--biliup-duration-fast, 120ms) var(--biliup-ease-standard, ease),
+    opacity var(--biliup-duration-fast, 120ms) var(--biliup-ease-standard, ease);
+}
+.volumeControl:hover .volume,
+.volumeControl:has(.volume:focus-visible) .volume {
+  width: 88px;
+  margin-inline-end: 8px;
+  opacity: 1;
+  pointer-events: auto;
+}
+.volumeControl:hover .volume:disabled,
+.volumeControl:has(.volume:focus-visible) .volume:disabled {
+  opacity: 0.4;
+}
+.volume::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: var(--biliup-radius-xs);
+  background: linear-gradient(
+    to right,
+    var(--biliup-accent, #2997ff) 0 var(--volume),
+    rgba(255, 255, 255, 0.22) var(--volume) 100%
+  );
+}
+.volume::-moz-range-track {
+  height: 4px;
+  border-radius: var(--biliup-radius-xs);
+  background: linear-gradient(
+    to right,
+    var(--biliup-accent, #2997ff) 0 var(--volume),
+    rgba(255, 255, 255, 0.22) var(--volume) 100%
+  );
+}
+.volume::-webkit-slider-thumb {
+  appearance: none;
+  margin-top: -4px;
+  height: 12px;
+  width: 12px;
+  border-radius: var(--biliup-radius-pill);
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+.volume::-moz-range-thumb {
+  height: 12px;
+  width: 12px;
+  border: 0;
+  border-radius: var(--biliup-radius-pill);
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+.volume:focus-visible {
+  outline: 2px solid var(--biliup-accent, #2997ff);
+  outline-offset: 2px;
+}
+.volume:disabled {
+  cursor: default;
+}
 .controls button[aria-pressed='true']::after {
   content: '';
   width: 14px;
@@ -328,6 +406,11 @@
   .controls button {
     width: clamp(32px, 10.25vw, 44px);
   }
+  .volumeControl:hover .volume,
+  .volumeControl:has(.volume:focus-visible) .volume {
+    width: 48px;
+    margin-inline-end: 4px;
+  }
   .clock {
     margin-inline: 4px;
     font-size: var(--biliup-type-caption);
@@ -335,6 +418,11 @@
   .start {
     width: 56px;
     height: 56px;
+  }
+}
+@media (max-width: 380px) {
+  .volumeControl {
+    display: none;
   }
 }
 

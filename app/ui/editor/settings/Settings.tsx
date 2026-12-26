@@ -13,7 +13,7 @@ import { ServiceSettings } from '@/app/ui/editor/settings/ServiceSettings';
 import { ShortcutSettings } from "@/app/ui/editor/settings/Shortcuts";
 import { isRecordingKey } from "@/app/ui/editor/workspace/keymap";
 import { DefaultLengths } from "@/app/ui/editor/settings/DefaultLengths";
-import { setProxiesOn, useProxiesOn } from "@/app/ui/editor/settings/proxies";
+import { setProxiesDisabled, setProxiesOn, useProxiesDisabled, useProxiesOn } from "@/app/ui/editor/settings/proxies";
 import { setScrubCacheOn, useScrubCacheOn } from "@/app/ui/editor/settings/scrub";
 import { setGpuCompositorOn, useGpuCompositorOn } from "@/app/ui/editor/settings/gpu";
 import { DefaultCaptionStyleRow } from "@/app/ui/editor/inspector/captionStyles";
@@ -90,6 +90,7 @@ function AppSettings() {
   const language = useEditorLanguage();
   const snapping = usePlayback((s) => s.snapping);
   const proxies = useProxiesOn();
+  const proxiesDisabled = useProxiesDisabled();
   const scrubCache = useScrubCacheOn();
   const gpu = useGpuCompositorOn();
   return (
@@ -115,8 +116,11 @@ function AppSettings() {
       <div className="group">
         <div className="group-label">{editorText("Preview")}</div>
         <label className="check-row">
-          <input type="checkbox" data-testid="settings-proxies" checked={proxies} onChange={(e) => setProxiesOn(e.target.checked)} />
+          <input type="checkbox" data-testid="settings-proxies" checked={proxies} disabled={proxiesDisabled} onChange={(e) => setProxiesOn(e.target.checked)} />
           {editorText("Use proxies for preview")}</label>
+        <label className="check-row">
+          <input type="checkbox" data-testid="settings-disable-proxies" checked={proxiesDisabled} onChange={(e) => setProxiesDisabled(e.target.checked)} />
+          {editorText("Disable proxies")}</label>
         <label className="check-row">
           <input type="checkbox" data-testid="settings-scrub-cache" checked={scrubCache} onChange={(e) => setScrubCacheOn(e.target.checked)} />
           {editorText("Decode frames ahead for scrubbing")}</label>

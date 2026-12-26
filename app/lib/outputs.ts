@@ -16,7 +16,7 @@ export interface AutomaticProcessingEntry {
 }
 export interface AutomaticProcessingPage {tasks:AutomaticProcessingEntry[];total:number}
 
-type OutputBase={archive?:string|null;local_available?:boolean|null;id:number;created_at:number;project_id:number|null;project_name:string|null;project_exists:boolean;retry_id:number|null;publication:Publication|null}
+type OutputBase={archive?:string|null;local_available?:boolean|null;id:number;created_at:number;project_id:number|null;project_name:string|null;project_exists:boolean;retry_id:number|null;publication:Publication|null;streamer_name?:string|null;started_at?:number|null}
 export type OutputEntry=OutputBase&({kind:'editor';job:ExportJob}|{kind:'render';job:RenderJob;clip:Clip|null}|{kind:'clip';job:Clip})
 export const outputLabels={queued:'Queued',running:'Exporting…',ready:'Completed',failed:'Failed',cancelled:'Cancelled'} as const
 type State=keyof typeof outputLabels

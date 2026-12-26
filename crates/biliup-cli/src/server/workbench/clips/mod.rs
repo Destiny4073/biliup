@@ -186,6 +186,20 @@ impl Clip {
     }
 }
 
+/// 切片产物文件名的主干：`<场次>-<场次内序号>`。
+pub fn file_stem(session_id: i64, seq: i64) -> String {
+    format!("{session_id}-{seq}")
+}
+
+/// 切片在当前场次里的序号：按创建顺序（id 递增）从 1 开始。
+pub async fn file_seq(pool: &ConnectionPool, session_id: i64, id: i64) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM clips WHERE session_id = ? AND id <= ?")
+        .bind(session_id)
+        .bind(id)
+        .fetch_one(pool)
+        .await
+}
+
 const COLUMNS: &str = "id, session_id, marker_id, in_ms, out_ms, cut_in_ms, cut_out_ms, mode, \
      active_render_id, title, state, output_path, output_bytes, duration_ms, error, template_id, \
      studio_override, archive_bvid, published_at, submit_state, submit_job, submit_started_at, \

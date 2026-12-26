@@ -852,6 +852,12 @@ const Players: React.FC<PlayerConfig> = ({
           playerRef.current = new Artplayer(base)
         }
         callbacksRef.current.onMedia?.(playerRef.current.video)
+        const created = playerRef.current
+        if (created) {
+          created.video.addEventListener('volumechange', () => {
+            if (!created.isDestroy) created.storage.set('volume', created.video.volume)
+          })
+        }
         container.querySelector('video')?.addEventListener('playing', onPlayingCb, { once: true })
         if (!sessionDvr && mediaType !== 'flv' && mediaType !== 'mpegts' && mediaType !== 'fmp4') {
           container.querySelector('video')?.addEventListener('error', () => {

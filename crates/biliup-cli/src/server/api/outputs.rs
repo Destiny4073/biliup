@@ -207,9 +207,9 @@ async fn read(
     query: List,
 ) -> Result<Value, String> {
     // Clip-backed renders already have a task row. Do not list that same file or attempt twice.
-    let union = "SELECT 'editor' kind,id,project_id,created_at,CASE phase WHEN 'done' THEN 'ready' WHEN 'preparing' THEN 'running' WHEN 'rendering' THEN 'running' ELSE phase END state,job_json, json_extract(document_json,'$.project.name') name,EXISTS(SELECT 1 FROM editor_projects p WHERE p.id=editor_exports.project_id) project_exists FROM editor_exports
-        UNION ALL SELECT 'render' kind,id,NULL project_id,created_at,state,NULL job_json,NULL name,0 project_exists FROM render_jobs
-        UNION ALL SELECT 'clip' kind,c.id,NULL project_id,c.created_at,CASE c.state WHEN 'exporting' THEN 'running' WHEN 'published' THEN 'ready' ELSE c.state END state,NULL job_json,(SELECT title FROM stream_sessions s WHERE s.id=c.session_id) name,0 project_exists FROM clips c
+    let union = "SELECT 'editor' kind,id,project_id,created_at,CASE phase WHEN 'done' THEN 'ready' WHEN 'preparing' THEN 'running' WHEN 'rendering' THEN 'running' ELSE phase END state,job_json, json_extract(document_json,'$.project.name') name,EXISTS(SELECT 1 FROM editor_projects p WHERE p.id=editor_exports.project_id) project_exists,NULL streamer_name,NULL started_at FROM editor_exports
+        UNION ALL SELECT 'render' kind,id,NULL project_id,created_at,state,NULL job_json,NULL name,0 project_exists,NULL streamer_name,NULL started_at FROM render_jobs
+        UNION ALL SELECT 'clip' kind,c.id,NULL project_id,c.created_at,CASE c.state WHEN 'exporting' THEN 'running' WHEN 'published' THEN 'ready' ELSE c.state END state,NULL job_json,(SELECT title FROM stream_sessions s WHERE s.id=c.session_id) name,0 project_exists,(SELECT name FROM stream_sessions s WHERE s.id=c.session_id) streamer_name,(SELECT started_at FROM stream_sessions s WHERE s.id=c.session_id) started_at FROM clips c
         WHERE c.state IN ('exporting','ready','failed','published') AND NOT EXISTS(SELECT 1 FROM render_jobs r WHERE r.clip_id=c.id AND (r.id=c.active_render_id OR (c.output_path IS NOT NULL AND r.output_path=c.output_path) OR (c.state='failed' AND r.state IN ('failed','cancelled') AND r.finished_at>=c.updated_at)))";
     let selected = format!(
         "SELECT * FROM ({union}) WHERE (?1 IS NULL OR state=?1) AND (?2 IS NULL OR kind=?2) AND (?3 IS NULL OR id=?3)"
@@ -284,7 +284,7 @@ async fn read(
         } else {
             None
         };
-        items.push(json!({"id":id,"kind":kind,"project_id":row.get::<Option<i64>,_>("project_id"),"project_name":row.get::<Option<String>,_>("name"),"project_exists":row.get::<bool,_>("project_exists"),"retry_id":row.get::<Option<i64>,_>("retry_id"),"created_at":row.get::<i64,_>("created_at"),"job":job,"archive":row.get::<Option<String>,_>("archive"),"local_available":local_available,"clip":publish_clip,"publication":publication}));
+        items.push(json!({"id":id,"kind":kind,"project_id":row.get::<Option<i64>,_>("project_id"),"project_name":row.get::<Option<String>,_>("name"),"project_exists":row.get::<bool,_>("project_exists"),"retry_id":row.get::<Option<i64>,_>("retry_id"),"created_at":row.get::<i64,_>("created_at"),"streamer_name":row.get::<Option<String>,_>("streamer_name"),"started_at":row.get::<Option<i64>,_>("started_at"),"job":job,"archive":row.get::<Option<String>,_>("archive"),"local_available":local_available,"clip":publish_clip,"publication":publication}));
     }
     Ok(json!({"jobs":items,"total":total}))
 }

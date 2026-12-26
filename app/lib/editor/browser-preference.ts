@@ -68,4 +68,4 @@ export function watchEditorPreferences(){
   }
 }
 
-export const booleanPreference=(name:string)=>browserPreference(name,true,(value):value is boolean=>typeof value==='boolean')
+export const booleanPreference=(name:string,initial=true)=>browserPreference(name,initial,(value):value is boolean=>typeof value==='boolean')

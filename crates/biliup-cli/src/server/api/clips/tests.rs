@@ -547,7 +547,7 @@ async fn operator_saves_exports_downloads_and_deletes_a_clip() {
     assert_eq!(done["state"], "ready", "{done}");
     assert_eq!(done["cut_in_ms"], 1000);
     assert_eq!(done["cut_out_ms"], 3965 + 2000);
-    assert_eq!(done["file_name"], format!("{id}.flv"));
+    assert_eq!(done["file_name"], format!("{}-1.flv", f.ended));
 
     let response = call(
         &f.app,

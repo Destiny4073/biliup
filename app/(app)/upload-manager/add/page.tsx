@@ -113,7 +113,7 @@ export default function Add() {
           ) : null}
           <Form
             initValues={templateFormDefaults()}
-            autoScrollToError
+            autoScrollToError={{ behavior: 'smooth', block: 'center' }}
             render={(props: FormFCChild<any>) => (
               <TemplateFields
                 {...props}

@@ -18,6 +18,7 @@ interface Props {
   session: number
   request: PlaybackRequest | null
   muted: boolean
+  onMedia?: (video: HTMLVideoElement) => void
   onPaused: () => void
   onTime: (ms: number) => void
   onEnded: (ms: number) => void
@@ -28,6 +29,7 @@ export default function PlaybackVideo({
   session,
   request,
   muted,
+  onMedia,
   onPaused,
   onTime,
   onEnded,
@@ -142,7 +144,17 @@ export default function PlaybackVideo({
   return (
     <>
       <div className={styles.video} inert>
-        <Player url="dvr" sessionDvr isLive autoplay={false} muted={muted} onMedia={setVideo} />
+        <Player
+          url="dvr"
+          sessionDvr
+          isLive
+          autoplay={false}
+          muted={muted}
+          onMedia={video => {
+            setVideo(video)
+            onMedia?.(video)
+          }}
+        />
       </div>
       <canvas ref={stillRef} hidden aria-hidden="true" className={styles.still} />
     </>

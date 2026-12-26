@@ -464,7 +464,10 @@ pub async fn update_clip(
     match clips::update(&pool, before.session_id, cid, &changes, now).await {
         Ok(UpdateOutcome::Updated(mut clip)) => {
             if before.output_path.is_some() && clip.output_path.is_none() {
-                exports.remove_outputs(before.session_id, cid).await;
+                let stem = exports.clip_stem(before.session_id, cid).await;
+                exports
+                    .remove_outputs(before.session_id, cid, Some(&stem))
+                    .await;
             }
             if (clip.in_ms, clip.out_ms) != (before.in_ms, before.out_ms) {
                 publisher.forget_upload(cid);
@@ -515,6 +518,7 @@ pub async fn delete_clip(
         Ok(None) => return clip_not_found(),
         Err(e) => return internal(e),
     };
+    let stem = exports.clip_stem(owner, cid).await;
     match session_groups::view_offset(&pool, id, owner).await {
         Ok(Some(_)) => {}
         Ok(None) => return clip_not_found(),
@@ -541,9 +545,11 @@ pub async fn delete_clip(
         return conflict("合成任务正在停止，请等任务结束后再删除切片");
     }
     match clips::delete(&pool, owner, cid).await {
-        Ok(Some(_)) => {
+        Ok(Some(deleted)) => {
             exports.cancel(cid).await;
-            exports.remove_outputs(owner, cid).await;
+            exports
+                .remove_outputs(deleted.session_id, deleted.id, Some(&stem))
+                .await;
             let _ = tokio::fs::remove_file(cover_file(&exports.dir(owner), cid)).await;
             StatusCode::NO_CONTENT.into_response()
         }
@@ -651,12 +657,12 @@ pub struct DownloadQuery {
     pub inline: bool,
 }
 
-/// 下载时的文件名：标题（去掉文件名里不能用的字符）或 `切片-<id>`，加扩展名。
-fn download_name(clip: &Clip, extension: &str) -> String {
+/// 下载时的文件名：标题（去掉文件名里不能用的字符）或 `切片-<场次>-<序号>`，加扩展名。
+fn download_name(clip: &Clip, extension: &str, stem: &str) -> String {
     let cleaned = sanitize_filename(clip.title.trim());
     let title = cleaned.trim().trim_matches('.');
     if title.is_empty() || (title == "_" && clip.title.trim().trim_matches('.').is_empty()) {
-        format!("切片-{}.{extension}", clip.id)
+        format!("切片-{stem}.{extension}")
     } else {
         format!("{title}.{extension}")
     }
@@ -714,7 +720,8 @@ pub async fn download_clip(
         .and_then(|e| e.to_str())
         .unwrap_or("bin")
         .to_ascii_lowercase();
-    let name = download_name(&clip, &extension);
+    let stem = exports.clip_stem(clip.session_id, clip.id).await;
+    let name = download_name(&clip, &extension, &stem);
     let mut response = serve_sandboxed_file(&path, request).await;
     if let Some(value) =
         content_disposition(query.inline, &format!("clip-{cid}.{extension}"), &name)

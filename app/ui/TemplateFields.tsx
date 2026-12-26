@@ -632,7 +632,7 @@ const TemplateFields: React.FC<TemplateFieldsProps> = ({
           field="cover_path"
           label="视频封面"
           style={{ width: '100%', maxWidth: 464 }}
-          placeholder="/cover/up.jpg"
+          placeholder="/cover/up.jpg，不填封面将由 B 站随机生成"
         />
         <TextArea
           style={{ width: '100%', maxWidth: 560 }}

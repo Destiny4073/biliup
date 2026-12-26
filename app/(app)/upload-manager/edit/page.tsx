@@ -232,7 +232,7 @@ const Edit = () => {
       ) : null}
       <Form
         initValues={uploadStreamers}
-        autoScrollToError
+        autoScrollToError={{ behavior: 'smooth', block: 'center' }}
         render={(props: FormFCChild<any>) => (
           <TemplateFields
             {...props}

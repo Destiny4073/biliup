@@ -175,7 +175,7 @@ export interface PublishTarget {
 }
 
 /**
- * 发布抽屉：回看页的切片卡片、集中发布，以及直播预览页「剪下刚才」的 Toast 都打开它。
+ * 发布抽屉：压制与导出页的切片列表、集中发布，以及直播预览页「剪下刚才」的 Toast 都打开它。
  * `currentMs` 是播放器现在的画面（场次时间），只有回看页有，用来「用当前画面」做封面。
  */
 export function PublishDrawer({
@@ -519,7 +519,7 @@ function DrawerBody({
             />
           ) : null}
           <Text type="tertiary" size="small">
-            同一时间只传一个稿件。进度也显示在回看页的切片卡片上，关掉这里不影响发布。
+            同一时间只传一个稿件。进度也显示在压制与导出页的切片列表上，关掉这里不影响发布。
           </Text>
           <ul className={styles.resultList} aria-label="发布进度">
             {result.jobs.map((j) => {
@@ -532,7 +532,7 @@ function DrawerBody({
                     <JobStatus job={job} canSubmit={canSubmit} />
                   ) : (
                     <Text type="tertiary" size="small">
-                      这个任务已经不在发布队列里（服务重启后队列会清空）。到切片卡片上看结果
+                      这个任务已经不在发布队列里（服务重启后队列会清空）。到压制与导出页查看切片结果
                     </Text>
                   )}
                 </li>

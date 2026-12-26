@@ -662,8 +662,12 @@ async fn quick_export_runs_in_the_background_and_failures_are_retryable() {
     );
     assert_eq!(done.error, None);
     let path = PathBuf::from(done.output_path.as_deref().unwrap());
-    assert_eq!(path, exports.dir(session).join(format!("{}.flv", clip.id)));
-    assert_eq!(done.file_name(), Some(format!("{}.flv", clip.id).as_str()));
+    let seq = file_seq(&pool, session, clip.id).await.unwrap();
+    let stem = file_stem(session, seq);
+    assert_eq!(seq, 1, "第一场的第一个切片");
+    assert_eq!(stem, format!("{session}-1"));
+    assert_eq!(path, exports.dir(session).join(format!("{stem}.flv")));
+    assert_eq!(done.file_name(), Some(format!("{stem}.flv").as_str()));
     assert_eq!(
         std::fs::metadata(&path).unwrap().len() as i64,
         done.output_bytes.unwrap()
@@ -673,8 +677,37 @@ async fn quick_export_runs_in_the_background_and_failures_are_retryable() {
     assert_eq!(done.duration_ms, Some(965 + FLV_MS + 1000 + 2 * 35));
     assert!(!path.with_extension("flv.part").exists());
 
-    exports.remove_outputs(session, clip.id).await;
+    exports
+        .remove_outputs(session, clip.id, Some(&stem))
+        .await;
     assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn clip_file_sequence_restarts_in_the_next_session() {
+    let (_dir, pool, first) = setup().await;
+    let new = |title: &str| NewClip {
+        marker_id: None,
+        in_ms: 0,
+        out_ms: 1000,
+        title: title.into(),
+        created_by: None,
+        created_at: 1,
+    };
+    let a = insert(&pool, first, &new("a")).await.unwrap();
+    let b = insert(&pool, first, &new("b")).await.unwrap();
+    assert_eq!(file_seq(&pool, first, a.id).await.unwrap(), 1);
+    assert_eq!(file_seq(&pool, first, b.id).await.unwrap(), 2);
+
+    let second = sqlx::query_scalar(
+        "INSERT INTO stream_sessions (name, url, title, date, live_cover_path, started_at, ended_at)
+         VALUES ('b', 'https://b', 't', '2026-09-24 00:00:00', '', 1, 2) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let c = insert(&pool, second, &new("c")).await.unwrap();
+    assert_eq!(file_seq(&pool, second, c.id).await.unwrap(), 1);
 }
 
 #[tokio::test]
@@ -762,7 +795,8 @@ async fn cancelling_an_active_export_clears_exporting_state_and_restores_ready_w
 
     let session_dir = exports.dir(session);
     std::fs::create_dir_all(&session_dir).unwrap();
-    let half = session_dir.join(format!("{}.flv.part", clip.id));
+    let stem = file_stem(session, file_seq(&pool, session, clip.id).await.unwrap());
+    let half = session_dir.join(format!("{stem}.flv.part"));
     std::fs::write(&half, b"partial").unwrap();
 
     assert!(exports.cancel(clip.id).await);
@@ -775,7 +809,7 @@ async fn cancelling_an_active_export_clears_exporting_state_and_restores_ready_w
     assert!(!exports.cancel(clip.id).await, "已不在导出中时返回 false");
 
     // 若数据库中记录了已存在的导出产物但意外处于 exporting，取消/收敛应恢复为 ready 并保留产物
-    let ready_file = session_dir.join(format!("{}.flv", clip.id));
+    let ready_file = session_dir.join(format!("{stem}.flv"));
     std::fs::write(&ready_file, b"ready-product").unwrap();
     std::fs::write(&half, b"leftover-part").unwrap();
     sqlx::query(
