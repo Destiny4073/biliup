@@ -16,12 +16,13 @@ pub use removal::{REMOVAL_WAIT, Release, Removal, RemovalState, RemovedRoom};
 use super::alerts::Alerts;
 use super::assignments;
 use super::config_store;
+use super::cover;
 use super::ha::pairing::Pairing;
 use super::local::LocalNode;
 use super::model::Account;
 use super::protocol::{
-    self, Ack, CONFIG_SINCE, CloseCode, ConfigAck, ControllerMessage, DESIRED_STATE_SINCE,
-    DesiredState, Heartbeat, Hello, NodeMessage, OFFLINE_AFTER, Summary, Tools,
+    self, Ack, CONFIG_SINCE, CloseCode, ConfigAck, ControllerMessage, CoverPull,
+    DESIRED_STATE_SINCE, DesiredState, Heartbeat, Hello, NodeMessage, OFFLINE_AFTER, Summary, Tools,
 };
 use super::relay::EmbeddedRelay;
 use super::store::{self, NodeRow, Redeem};
@@ -602,6 +603,11 @@ impl Controller {
                 .map_err(|e| ("build the HA part of the desired state", e))?,
             None => (None, None, None),
         };
+        // 模板封面文件只在控制面上：次版本 9 起的远端节点按指纹经控制通道来拉（[`Self::cover_pull`]）。
+        // 「本机」节点与控制面是同一个工作目录，文件本来就在
+        if proto >= protocol::TEMPLATE_COVER_SINCE && !self.is_local(node) {
+            cover::annotate(&mut templates).await;
+        }
         // 次版本 1 的节点照常收房间，配置不发；「本机」节点用控制面自己的配置，也不发；
         // 与控制面双向同步的配对节点，配置随同步走（H2），也不发
         let config = if proto >= CONFIG_SINCE && !self.is_local(node) && pair.is_none() {
@@ -1085,6 +1091,10 @@ impl Controller {
                         None => debug!(node = id, op = message.op(), "pair frame without a pair"),
                     }
                 }
+                NodeMessage::CoverPull(pull) => {
+                    self.touch(id, seq);
+                    self.cover_pull(id, pull).await;
+                }
                 NodeMessage::Intake(msg) => {
                     if !self.is_local(id)
                         && !self.ha().is_some_and(|p| p.involves(&[id]))
@@ -1115,6 +1125,42 @@ impl Controller {
                     return Ok(());
                 }
             }
+        }
+    }
+
+    /// 节点经控制通道拉一段模板封面（次版本 9 起）。只给这台节点期望状态里有的模板
+    /// （分派给它的房间在用的，配对节点另算），路径只认模板自己的托管封面文件，
+    /// 要的范围不对由 [`cover::read_chunk`] 拒绝
+    async fn cover_pull(&self, node: i64, pull: CoverPull) {
+        let Some((proto, outbox)) = self.node_link(node) else {
+            return;
+        };
+        if proto < protocol::TEMPLATE_COVER_SINCE {
+            debug!(
+                node,
+                template = pull.template_id,
+                "cover pull from a node that was not offered covers"
+            );
+            return;
+        }
+        let paired = self.ha().is_some_and(|pairing| pairing.involves(&[node]));
+        let cover_path = match cover::pullable_path(&self.pool, node, pull.template_id, paired).await {
+            Ok(cover_path) => cover_path,
+            Err(e) => {
+                warn!(node, template = pull.template_id, error = ?e, "could not read the template cover");
+                return;
+            }
+        };
+        if cover_path.is_none() {
+            debug!(
+                node,
+                template = pull.template_id,
+                "cover pull for a template outside this node's desired state"
+            );
+        }
+        let chunk = cover::read_chunk(&pull, cover_path.as_deref()).await;
+        if outbox.send(ControllerMessage::CoverChunk(chunk)).is_err() {
+            debug!(node, "cover chunk could not be queued");
         }
     }
 

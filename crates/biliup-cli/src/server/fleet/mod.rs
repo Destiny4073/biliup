@@ -20,6 +20,8 @@ pub mod assignments;
 pub mod config_store;
 #[cfg(feature = "fleet-net")]
 pub mod controller;
+#[cfg(feature = "fleet-net")]
+pub mod cover;
 #[cfg(all(test, feature = "fleet-net"))]
 mod e2e_tests;
 pub mod events;

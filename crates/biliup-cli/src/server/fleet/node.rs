@@ -1,6 +1,7 @@
 //! 节点端：`biliup node join / leave / status` 与 `biliup server` 里的节点代理。
 
 use super::accounts;
+use super::cover::CoverSync;
 use super::events;
 use super::guard::ManagedHandle;
 use super::ha::Link;
@@ -780,12 +781,14 @@ impl ReconcileSlot {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn reconcile_worker(
     slot: Arc<ReconcileSlot>,
     services: ServiceRegister,
     mut reconciler: Reconciler,
     ha: Arc<tokio::sync::RwLock<NodeHa>>,
     link: Link,
+    covers: Arc<CoverSync>,
     drain_tx: mpsc::Sender<tokio::sync::oneshot::Sender<bool>>,
     state_tx: watch::Sender<reconcile::FleetState>,
 ) -> Reconciler {
@@ -843,6 +846,8 @@ async fn reconcile_worker(
             guard.set_rooms(reconciler.state());
         }
         let _ = state_tx.send(reconciler.state().clone());
+        // 模板封面按指纹补齐再回 Ack：拉不下来只记 warn，不挡 Ack，下一次下发再试
+        reconciler.sync_covers(&link, &covers).await;
         if let Link::Node(tx) = &link {
             let _ = tx.send(NodeMessage::Ack(ack));
         }
@@ -943,12 +948,15 @@ async fn session(
     };
     let (state_tx, state_rx) = watch::channel(reconciler.state().clone());
     let slot = Arc::new(ReconcileSlot::new());
+    // 落地线程经它拉模板封面，下面读到控制面的 `cover_chunk` 帧时交回给它
+    let covers = Arc::new(CoverSync::default());
     let worker = tokio::spawn(reconcile_worker(
         slot.clone(),
         services.clone(),
         reconciler,
         ha.clone(),
         link.clone(),
+        covers.clone(),
         drain_tx,
         state_tx,
     ));
@@ -1001,6 +1009,9 @@ async fn session(
                         Ok(Some(ControllerMessage::Pair(message))) => {
                             ha.read().await.pair_message(message, &link).await
                         }
+                        Ok(Some(ControllerMessage::CoverChunk(chunk))) => {
+                            covers.deliver(chunk);
+                        }
                         Ok(None) | Err(_) => {
                             let reason = connection.closed().await;
                             return closed_outcome(close_code(&reason), true);
@@ -1037,6 +1048,8 @@ async fn session(
             closed_outcome(close_code(&reason), true)
         }
     };
+    // 连接没了，等封面数据的落地线程不用等到超时
+    covers.disconnect();
     slot.close();
     ha.read().await.link_down();
     let reconciler = match worker.await {

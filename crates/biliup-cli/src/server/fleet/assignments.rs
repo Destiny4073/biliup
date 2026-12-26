@@ -49,11 +49,12 @@ pub struct Template {
 }
 
 impl Template {
-    /// 期望状态里下发给节点的样子
+    /// 期望状态里下发给节点的样子（封面指纹在拼期望状态时另补，见 [`super::cover::annotate`]
     pub fn desired(self) -> DesiredTemplate {
         DesiredTemplate {
             id: self.id,
             spec: self.spec,
+            cover: None,
         }
     }
 }

@@ -26,7 +26,12 @@ pub const AUTO_ROOMS_SINCE: u32 = 6;
 pub const INTAKE_SINCE: u32 = 7;
 /// 8: an operator can stop an observed source monitor without approving its settings.
 pub const SOURCE_STOP_SINCE: u32 = 8;
-pub const PROTOCOL_MINOR: u32 = SOURCE_STOP_SINCE;
+/// 9：期望状态里的模板带封面指纹（[`DesiredTemplate::cover`]），节点按指纹经控制通道分块拉取封面
+/// （节点发 [`NodeMessage::CoverPull`]，控制面回 [`ControllerMessage::CoverChunk`]）。
+/// 旧节点解不了 `cover_chunk` 帧会卡住，控制面只给这一版起的节点带指纹；旧控制面不带指纹，
+/// 新节点也就不会发它不认识的 `cover_pull`。
+pub const TEMPLATE_COVER_SINCE: u32 = 9;
+pub const PROTOCOL_MINOR: u32 = TEMPLATE_COVER_SINCE;
 /// 能收 `DesiredState` 的最低次版本号。更旧的节点收到不认识的帧会卡住，控制面不给它们发。
 pub const DESIRED_STATE_SINCE: u32 = 1;
 /// 能收配置的最低次版本号。次版本 1 的节点照常收房间，配置不发给它。
@@ -43,6 +48,8 @@ pub const EVENT_RECORDING_ERROR: &str = "recording_error";
 /// [`Event::kind`]：一场投稿流程失败（登录、上传、提交或之后的后处理）
 pub const EVENT_UPLOAD_FAILED: &str = "upload_failed";
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
+/// 一次 [`CoverPull`] 最多要的封面字节数（base64 之前）。编码后约 1.4 MiB，离 [`MAX_FRAME`] 还远
+pub const COVER_PULL_CHUNK: u32 = 1024 * 1024;
 /// 认证完成前首帧（`Hello` / `join`）的单帧字节上限，阻断未认证大帧内存放大攻击
 pub const MAX_HANDSHAKE_FRAME_BYTES: usize = 64 * 1024;
 const INITIAL_FRAME_CAPACITY: usize = 64 * 1024;
@@ -106,6 +113,8 @@ pub enum NodeMessage {
     Ha(HaMessage),
     /// 配对节点发给控制面的同步消息（自次版本 5 起，只在收到过带 `pair` 的期望状态之后）
     Pair(PairMessage),
+    /// 拉一段模板封面（自次版本 9 起，只在期望状态里的模板带了 [`DesiredTemplate::cover`] 之后才发）
+    CoverPull(CoverPull),
 }
 
 /// 控制面 → 节点
@@ -123,6 +132,27 @@ pub enum ControllerMessage {
     Ha(HaMessage),
     /// 控制面发给配对节点的同步消息（自次版本 5 起，只发给次版本 ≥ 5 的配对节点）
     Pair(PairMessage),
+    /// 对 [`NodeMessage::CoverPull`] 的应答（自次版本 9 起，只回应不下发）
+    CoverChunk(CoverChunk),
+}
+
+/// 节点要的一段模板封面：从 `offset` 起的 `len` 个字节，`len` 不超过 [`COVER_PULL_CHUNK`]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverPull {
+    pub template_id: i64,
+    pub offset: u64,
+    pub len: u32,
+}
+
+/// 控制面对 [`CoverPull`] 的应答：`data` 是这一段的 base64；拉不了时 `data` 为空，`error` 说明原因
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverChunk {
+    pub template_id: i64,
+    pub offset: u64,
+    #[serde(default)]
+    pub data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

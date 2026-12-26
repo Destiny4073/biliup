@@ -265,6 +265,19 @@ pub struct DesiredTemplate {
     pub id: i64,
     #[serde(flatten)]
     pub spec: TemplateSpec,
+    /// 控制面上 `cover_path` 指向的托管封面文件（`cover/fleet-tpl-<id>.<ext>`）的指纹，
+    /// 节点据此判断本地那一份要不要重新拉。自次版本 9 起才带；文件不在或不是这个约定的路径时为空
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<TemplateCover>,
+}
+
+/// 模板封面文件的指纹。换一张图但扩展名不变时期望状态里别的字段都不会变，只有指纹能看出来
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateCover {
+    /// 文件内容的 SHA-256，小写十六进制
+    pub sha256: String,
+    /// 文件字节数
+    pub len: u64,
 }
 
 #[cfg(test)]
@@ -408,6 +421,7 @@ mod tests {
         let wire = serde_json::to_value(DesiredTemplate {
             id: 1,
             spec: template,
+            cover: None,
         })
         .unwrap();
         // 凭据路径不在线上的形状里，传进来也会被丢掉

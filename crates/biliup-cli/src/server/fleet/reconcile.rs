@@ -7,9 +7,11 @@
 //! 期望状态里的配置交给 [`super::node_config`]，在房间之前落地。
 
 use super::accounts;
+use super::cover::{self, CoverSync};
 use super::guard::{Managed, ManagedHandle, PairLocal};
+use super::ha::Link;
 use super::ha::handback::Handback;
-use super::model::{DesiredRoom, RoomSpec, TemplateSpec};
+use super::model::{DesiredRoom, RoomSpec, TemplateCover, TemplateSpec};
 use super::node_config::{self, ManagedConfig};
 use super::now_ms;
 use super::persist;
@@ -290,6 +292,9 @@ pub struct Reconciler {
     adopted: PairRows,
     /// 主机「本机」上单独加入配对的模板：没有房间用也留着
     pinned: BTreeSet<i64>,
+    /// 最近一次期望状态里各模板封面的指纹（次版本 9 起控制面才带），落地完模板后按它补齐本地文件，
+    /// 见 [`Reconciler::sync_covers`]。不落盘：重连后控制面会整份再下发
+    covers: BTreeMap<i64, TemplateCover>,
 }
 
 impl Reconciler {
@@ -323,6 +328,7 @@ impl Reconciler {
             state,
             adopted: PairRows::default(),
             pinned: BTreeSet::new(),
+            covers: BTreeMap::new(),
         };
         reconciler.recover().await;
         reconciler
@@ -357,6 +363,10 @@ impl Reconciler {
             if !row_exists(&self.services, "uploadstreamers", local_id).await {
                 self.state.templates.remove(&id);
                 changed = true;
+                // 行在本机被删了：它拉下来的托管封面文件也不再被引用
+                if !self.local {
+                    cover::release(&self.services.pool, id).await;
+                }
             }
         }
         if let Some(config) = self.state.config.as_mut() {
@@ -551,6 +561,11 @@ impl Reconciler {
         // 模板：按 mid 在本机凭据里找 user_cookie
         let mut template_errors: HashMap<i64, String> = HashMap::new();
         let mut resolved: HashMap<i64, (TemplateSpec, Option<String>)> = HashMap::new();
+        let covers: BTreeMap<i64, TemplateCover> = desired
+            .templates
+            .iter()
+            .filter_map(|template| template.cover.clone().map(|cover| (template.id, cover)))
+            .collect();
         for template in desired.templates {
             match template.spec.account_mid {
                 Some(mid) => match local_accounts.iter().find(|account| account.mid == mid) {
@@ -752,6 +767,7 @@ impl Reconciler {
         self.state.pair = plan.map(|plan| plan.rows);
         self.adopted = PairRows::default();
         self.pinned.clear();
+        self.covers = covers;
         self.state.state_version = Some(desired.version);
         self.persist();
         self.publish();
@@ -767,6 +783,28 @@ impl Reconciler {
             held: self.held(),
             failed,
             config,
+        }
+    }
+
+    /// 落地完模板之后按指纹补齐托管模板的封面文件（[`super::cover`]）：本地缺了或换了图就经控制通道拉，
+    /// 顺手清掉不再被引用的那份（换了扩展名、控制面上清掉了封面）。
+    /// 拉不下来的只记一笔 warn、不挡 Ack，下一次下发期望状态再试。「本机」节点与控制面同一个工作目录，不用拉
+    pub async fn sync_covers(&self, link: &Link, pulls: &CoverSync) {
+        if self.local {
+            return;
+        }
+        let deadline = cover::sync_deadline();
+        for (id, managed) in &self.state.templates {
+            let Some(row) = local_template_row(&self.services, managed.local_id).await else {
+                continue;
+            };
+            let path = cover::managed_cover_path(*id, row.cover_path.as_deref());
+            if let (Some(path), Some(wanted)) = (path.as_deref(), self.covers.get(id))
+                && let Err(error) = cover::ensure(link, pulls, *id, path, wanted, deadline).await
+            {
+                warn!(template = id, error = %error, "could not pull the fleet template cover");
+            }
+            cover::prune(*id, path.as_deref()).await;
         }
     }
 
@@ -891,12 +929,15 @@ impl Reconciler {
                 .unwrap_or(1);
         // 删模板会级联删掉引用它的主播，有人用就只解除托管
         if users == 0 {
-            if let Err(e) = sqlx::query("DELETE FROM uploadstreamers WHERE id = ?")
+            match sqlx::query("DELETE FROM uploadstreamers WHERE id = ?")
                 .bind(local_id)
                 .execute(&self.services.pool)
                 .await
             {
-                warn!(error = %e, template = id, "could not delete managed template");
+                // 本地行没了，它指着的托管封面文件也不再被引用。「本机」节点的文件归控制面管，不动
+                Ok(_) if !self.local => cover::release(&self.services.pool, id).await,
+                Err(e) => warn!(error = %e, template = id, "could not delete managed template"),
+                _ => {}
             }
         } else {
             info!(
