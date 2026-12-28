@@ -60,51 +60,13 @@ jobs:
     strategy:
       fail-fast: false # don't fail other jobs if one fails
       matrix:
-        build: [x86_64-linux, x86_64-linux-musl, aarch64-linux, arm-linux, x86_64-windows, aarch64-macos, aarch64-android] #, x86_64-win-gnu, win32-msvc
+        build: [x86_64-linux]
         include:
           - build: x86_64-linux
             os: ubuntu-22.04
             rust: stable
             target: x86_64-unknown-linux-gnu
             cross: false
-          - build: x86_64-linux-musl
-            os: ubuntu-latest
-            rust: stable
-            target: x86_64-unknown-linux-musl
-            cross: true
-          - build: aarch64-linux
-            os: ubuntu-latest
-            rust: stable
-            target: aarch64-unknown-linux-gnu
-            cross: true
-          - build:  arm-linux
-            os: ubuntu-latest
-            rust: stable
-            target: arm-unknown-linux-gnueabi
-            cross: true
-          - build: x86_64-windows
-            os: windows-latest
-            rust: stable
-            target: x86_64-pc-windows-msvc
-            cross: false
-          - build: aarch64-macos
-            os: macos-latest
-            rust: stable
-            target: aarch64-apple-darwin
-            cross: false
-          - build: aarch64-android
-            os: ubuntu-latest
-            rust: stable
-            target: aarch64-linux-android
-            cross: false
-        # - build: x86_64-win-gnu
-        #   os: windows-2019
-        #   rust: stable-x86_64-gnu
-        #   target: x86_64-pc-windows-gnu
-        # - build: win32-msvc
-        #   os: windows-2019
-        #   rust: stable
-        #   target: i686-pc-windows-msvc
 
     steps:
       - name: Checkout sources
@@ -125,66 +87,23 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      # actions-rs/cargo 已归档多年，改用 cross 官方安装方式
-      - name: Install cross
-        if: matrix.cross
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
-        with:
-          tool: cross
-
-      - name: Install Android NDK
-        if: matrix.build == 'aarch64-android'
-        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
-        id: setup-ndk
-        with:
-          ndk-version: r26d
-          add-to-path: false
-
-      - name: Install cargo-ndk
-        if: matrix.build == 'aarch64-android'
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
-        with:
-          tool: cargo-ndk
-
       - name: Run cargo test
-        if: matrix.build != 'aarch64-macos' && matrix.build != 'aarch64-android'
         shell: bash
-        run: ${{ matrix.cross && 'cross' || 'cargo' }} test --release --locked --target ${{ matrix.target }} -p biliup
+        run: cargo test --release --locked --target ${{ matrix.target }} -p biliup
 
       - name: Build release binary
-        if: matrix.build != 'aarch64-android'
         shell: bash
-        run: ${{ matrix.cross && 'cross' || 'cargo' }} build --release --locked --target ${{ matrix.target }} --bin biliup
+        run: cargo build --release --locked --target ${{ matrix.target }} --bin biliup
 
-      - name: Build release binary (Android)
-        if: matrix.build == 'aarch64-android'
-        shell: bash
-        env:
-          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-        run: cargo ndk -t arm64-v8a --platform 24 build --release --locked --target ${{ matrix.target }} --bin biliup
-        
       - name: Strip release binary (linux)
         if: matrix.build == 'x86_64-linux'
         run: strip "target/${{ matrix.target }}/release/$BIN_NAME"
 
-      - name: Strip release binary (arm)
-        if: matrix.build == 'aarch64-linux'
-        run: |
-          docker run --rm -v \
-            "$PWD/target:/target:Z" \
-            rustembedded/cross:${{ matrix.target }} \
-            aarch64-linux-gnu-strip \
-            /target/${{ matrix.target }}/release/$BIN_NAME
       - name: Build archive
         shell: bash
         run: |
           mkdir dist
-          # 按运行器操作系统判断，matrix.os 的取值（windows-latest）永远不等于 windows-2019
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            cp "target/${{ matrix.target }}/release/$BIN_NAME.exe" "dist/"
-          else
-            cp "target/${{ matrix.target }}/release/$BIN_NAME" "dist/"
-          fi
+          cp "target/${{ matrix.target }}/release/$BIN_NAME" "dist/"
       - uses: actions/upload-artifact@v4
         with:
           name: bins-${{ matrix.build }}
@@ -258,16 +177,3 @@ jobs:
           file_glob: true
           tag: ${{ needs.prepare.outputs.tag }}
           overwrite: true
-
-  # GITHUB_TOKEN 创建/更新的 Release 不会触发独立的 on: release 工作流，由发版流水线直接串联桌面安装包发布。
-  # npm 发布使用 OIDC Trusted Publishing，npmjs.org 严格校验顶层调用方工作流文件名（已绑定 npm-publish.yml）；
-  # 若由 release.yml 通过 workflow_call 串联，顶层 workflow_ref 会变为 release.yml 导致 PUT 报 E404，
-  # 因此 npm-publish.yml 保持由独立的 on: release (published) 或手动 workflow_dispatch 触发。
-  desktop:
-    name: Desktop (Windows)
-    needs: [prepare, publish]
-    permissions:
-      contents: write
-    uses: ./.github/workflows/desktop-publish.yml
-    with:
-      tag: ${{ needs.prepare.outputs.tag }}
