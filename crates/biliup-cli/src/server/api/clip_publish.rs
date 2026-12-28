@@ -601,6 +601,7 @@ where
             timeout: LIVE_COVER_TIMEOUT,
             total_deadline: Some(deadline),
             downgrade: HttpsDowngrade::Reject,
+            proxy: None,
         },
         resolve,
     )

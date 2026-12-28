@@ -2,6 +2,8 @@
 //!
 //! 供 `live_image`、`room_metadata`、`services/streamers`、`vod/manager`、`api/clip_publish`
 //! 共用，确保所有公网抓取入口遵循同一套公网 IP 判定、DNS 固定解析与逐跳重定向校验规则。
+//! 进程配置了 HTTP(S) 代理环境变量时，`send_public_get` 走代理由代理解析目标域名，
+//! 本地只保留 URL 字面量校验与逐跳重定向校验。
 
 use axum::http::{HeaderValue, header};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -10,6 +12,100 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 pub(crate) const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+
+fn first_proxy_env(keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        std::env::var(key)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    })
+}
+
+fn normalize_http_proxy(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let candidate = if raw.contains("://") {
+        raw.to_string()
+    } else {
+        format!("http://{raw}")
+    };
+    let parsed = url::Url::parse(&candidate).ok()?;
+    (matches!(parsed.scheme(), "http" | "https") && parsed.has_host()).then_some(candidate)
+}
+
+fn no_proxy_matches(host: &str, port: u16, raw: &str) -> bool {
+    for entry in raw.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if entry == "*" {
+            return true;
+        }
+        let entry = entry
+            .strip_prefix("*.")
+            .or_else(|| entry.strip_prefix('.'))
+            .unwrap_or(entry)
+            .trim_end_matches('/');
+        let (entry_host, entry_port) = if let Some(rest) = entry.strip_prefix('[') {
+            match rest.split_once(']') {
+                Some((host, tail)) => (
+                    host,
+                    tail.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()),
+                ),
+                None => (entry, None),
+            }
+        } else if let Some((host, p)) = entry.rsplit_once(':')
+            && !host.contains(':')
+            && let Ok(parsed) = p.parse::<u16>()
+        {
+            (host, Some(parsed))
+        } else {
+            (entry, None)
+        };
+        if entry_port.is_some_and(|entry_port| entry_port != port) {
+            continue;
+        }
+        let entry_host = entry_host
+            .trim_matches(['[', ']'])
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if entry_host.is_empty() {
+            continue;
+        }
+        if host == entry_host || host.ends_with(&format!(".{entry_host}")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 按常见环境变量约定（HTTPS_PROXY / HTTP_PROXY / ALL_PROXY 及 NO_PROXY）选择 URL 对应的代理。
+/// 仅接受 HTTP(S) 代理；其它 scheme 或未配置时返回 None，继续走原有的直连公网校验路径。
+pub(crate) fn env_proxy_for_url(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    let host = url
+        .host_str()?
+        .trim_matches(['[', ']'])
+        .to_ascii_lowercase();
+    let port = url.port_or_known_default()?;
+    if let Some(no_proxy) = first_proxy_env(&["NO_PROXY", "no_proxy"])
+        && no_proxy_matches(&host, port, &no_proxy)
+    {
+        return None;
+    }
+    let keys: &[&str] = match url.scheme() {
+        "https" => &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"],
+        "http" => &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
+        _ => return None,
+    };
+    keys.iter()
+        .filter_map(|key| first_proxy_env(&[key]))
+        .find_map(|raw| normalize_http_proxy(&raw))
+}
 
 /// 判定 IP 是否属于可直连的公网单播地址（拒绝环回、私网、链路本地 169.254.0.0/16、CGNAT、未指定、多播及保留网段）。
 pub(crate) fn is_public_ip(ip: IpAddr) -> bool {
@@ -243,6 +339,8 @@ pub(crate) struct PublicGetOptions<'a> {
     pub timeout: Duration,
     pub total_deadline: Option<tokio::time::Instant>,
     pub downgrade: HttpsDowngrade,
+    /// HTTP(S) 代理地址；配置后由代理解析并连接目标，跳过本地 DNS 固定与私网解析校验。
+    pub proxy: Option<&'a str>,
 }
 
 /// 发送防 DNS 重绑定与防内网重定向的公网 HTTP(S) GET 请求（逐跳校验并固定解析结果）。
@@ -257,6 +355,7 @@ where
 {
     let mut current = validate_public_http_url(raw)?;
     let mut current_referer = HeaderValue::from_str(opts.referer).ok();
+    let proxy = opts.proxy.map(str::trim).filter(|proxy| !proxy.is_empty());
 
     for hop in 0..=opts.max_redirects {
         let host = current
@@ -268,15 +367,21 @@ where
             .port_or_known_default()
             .ok_or_else(|| "请求地址端口无效".to_string())?;
 
-        let addresses = match opts.total_deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, resolve(host.clone(), port))
-                .await
-                .map_err(|_| "DNS 解析超时".to_string())??,
-            None => resolve(host.clone(), port).await?,
+        // 走代理时目标域名由代理解析，本地只保留 URL 字面量校验，不再做 DNS 固定解析。
+        let addresses = if proxy.is_some() {
+            Vec::new()
+        } else {
+            let addresses = match opts.total_deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, resolve(host.clone(), port))
+                    .await
+                    .map_err(|_| "DNS 解析超时".to_string())??,
+                None => resolve(host.clone(), port).await?,
+            };
+            if addresses.is_empty() {
+                return Err("无法解析上游主机地址".to_string());
+            }
+            addresses
         };
-        if addresses.is_empty() {
-            return Err("无法解析上游主机地址".to_string());
-        }
 
         let step_timeout = match opts.total_deadline {
             Some(deadline) => {
@@ -290,13 +395,19 @@ where
         };
 
         let mut builder = biliup::http_client_builder()
-            .no_proxy()
             .user_agent(opts.user_agent)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(step_timeout)
             .timeout(step_timeout);
-        if host.parse::<IpAddr>().is_err() {
-            builder = builder.resolve_to_addrs(&host, &addresses);
+        if let Some(proxy_url) = proxy {
+            let proxy = reqwest::Proxy::all(proxy_url)
+                .map_err(|e| format!("代理地址无效: {}", e.without_url()))?;
+            builder = builder.proxy(proxy);
+        } else {
+            builder = builder.no_proxy();
+            if host.parse::<IpAddr>().is_err() {
+                builder = builder.resolve_to_addrs(&host, &addresses);
+            }
         }
         let client = builder
             .build()
@@ -352,6 +463,7 @@ pub(crate) async fn send_public_get(
     referer: &str,
     timeout: Duration,
 ) -> Result<reqwest::Response, String> {
+    let proxy = env_proxy_for_url(raw);
     send_public_get_with(
         raw,
         PublicGetOptions {
@@ -361,8 +473,84 @@ pub(crate) async fn send_public_get(
             timeout,
             total_deadline: None,
             downgrade: HttpsDowngrade::StripReferer,
+            proxy: proxy.as_deref(),
         },
         move |host, port| async move { resolve_public_addrs(&host, port, timeout).await },
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_url_normalization_accepts_http_only() {
+        assert_eq!(
+            normalize_http_proxy("127.0.0.1:7890").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            normalize_http_proxy("http://proxy.example:3128").as_deref(),
+            Some("http://proxy.example:3128")
+        );
+        assert_eq!(normalize_http_proxy("socks5://127.0.0.1:1080"), None);
+        assert_eq!(normalize_http_proxy("  "), None);
+    }
+
+    #[test]
+    fn no_proxy_matching_handles_suffixes_ports_and_wildcards() {
+        assert!(no_proxy_matches("p3.douyinpic.com", 443, ".douyinpic.com"));
+        assert!(no_proxy_matches("douyinpic.com", 443, "douyinpic.com"));
+        assert!(no_proxy_matches("p3.douyinpic.com", 443, "*.douyinpic.com"));
+        assert!(no_proxy_matches("any.example", 443, "*"));
+        assert!(!no_proxy_matches("p3.douyinpic.com", 443, "example.com"));
+        assert!(!no_proxy_matches("p3.douyinpic.com", 443, "douyinpic.com:8080"));
+        assert!(no_proxy_matches("p3.douyinpic.com", 443, "douyinpic.com:443"));
+    }
+
+    #[tokio::test]
+    async fn proxied_public_get_sends_absolute_url_to_proxy_without_local_dns() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                )
+                .await
+                .unwrap();
+            let _ = socket.shutdown().await;
+            request
+        });
+
+        let proxy = format!("http://{addr}");
+        let response = send_public_get_with(
+            "http://img.example.com/cover.jpg",
+            PublicGetOptions {
+                referer: "https://live.douyin.com/1",
+                user_agent: BROWSER_USER_AGENT,
+                max_redirects: 1,
+                timeout: Duration::from_secs(5),
+                total_deadline: None,
+                downgrade: HttpsDowngrade::Reject,
+                proxy: Some(&proxy),
+            },
+            |_, _| async { Err("proxy mode must not resolve the target locally".to_string()) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), 200);
+        let request = server.await.unwrap();
+        assert!(
+            request.starts_with("GET http://img.example.com/cover.jpg HTTP/1.1"),
+            "{request}"
+        );
+    }
 }
