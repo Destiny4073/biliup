@@ -463,7 +463,21 @@ pub(crate) async fn send_public_get(
     referer: &str,
     timeout: Duration,
 ) -> Result<reqwest::Response, String> {
-    let proxy = env_proxy_for_url(raw);
+    send_public_get_with_proxy(raw, referer, timeout, None).await
+}
+
+/// 与 [`send_public_get`] 相同，但允许调用方为特定请求显式指定 HTTP(S) 代理。
+pub(crate) async fn send_public_get_with_proxy(
+    raw: &str,
+    referer: &str,
+    timeout: Duration,
+    proxy_override: Option<&str>,
+) -> Result<reqwest::Response, String> {
+    let proxy = proxy_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(normalize_http_proxy)
+        .or_else(|| env_proxy_for_url(raw));
     send_public_get_with(
         raw,
         PublicGetOptions {

@@ -70,9 +70,26 @@ pub fn upstream_url(url: &str, kind: LiveImage) -> String {
     }
 }
 
+fn douyin_proxy_for_url(raw: &str) -> Option<String> {
+    let host = url::Url::parse(raw)
+        .ok()?
+        .host_str()?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host != "douyinpic.com" && !host.ends_with(".douyinpic.com") {
+        return None;
+    }
+    std::env::var("DOUYIN_PROXY")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 /// 发送防 DNS 重绑定与防内网重定向的公网 HTTP(S) GET 请求（最多手动校验 5 跳重定向）。
 pub(crate) async fn send_public_get(raw: &str, referer: &str) -> Result<reqwest::Response, String> {
-    super::public_http::send_public_get(raw, referer, FETCH_TIMEOUT).await
+    let proxy = douyin_proxy_for_url(raw);
+    super::public_http::send_public_get_with_proxy(raw, referer, FETCH_TIMEOUT, proxy.as_deref())
+        .await
 }
 
 #[derive(Debug, Clone)]

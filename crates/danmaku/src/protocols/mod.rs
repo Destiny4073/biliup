@@ -67,6 +67,8 @@ pub struct ConnectionInfo {
     pub registration_data: Vec<RegistrationData>,
     /// HTTP headers for the WebSocket connection.
     pub headers: HeaderMap,
+    /// Optional HTTP proxy URL used for the WebSocket connection (CONNECT tunnel).
+    pub proxy: Option<String>,
 }
 
 impl ConnectionInfo {
@@ -78,6 +80,7 @@ impl ConnectionInfo {
             transport: ConnectionTransport::WebSocket,
             registration_data: Vec::new(),
             headers: HeaderMap::new(),
+            proxy: None,
         }
     }
 
@@ -102,6 +105,12 @@ impl ConnectionInfo {
     /// Add headers.
     pub fn with_headers(mut self, headers: HeaderMap) -> Self {
         self.headers = headers;
+        self
+    }
+
+    /// Set an optional HTTP proxy URL for the WebSocket connection.
+    pub fn with_proxy(mut self, proxy: Option<String>) -> Self {
+        self.proxy = proxy;
         self
     }
 }

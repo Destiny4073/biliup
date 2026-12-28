@@ -271,7 +271,13 @@ impl Douyin {
             .map(|host| Self::build_ws_url(room_id, host))
             .collect::<Vec<_>>();
         let mut iter = urls.into_iter();
-        ConnectionInfo::new(iter.next().unwrap()).with_fallback_ws_urls(iter.collect())
+        let proxy = std::env::var("DOUYIN_PROXY")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        ConnectionInfo::new(iter.next().unwrap())
+            .with_fallback_ws_urls(iter.collect())
+            .with_proxy(proxy)
     }
 
     fn default_headers(context: &PlatformContext) -> HeaderMap {

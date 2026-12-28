@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 #[cfg(not(target_os = "android"))]
 use tokio_tungstenite::Connector;
 use tokio_tungstenite::connect_async_tls_with_config;
+use tokio_tungstenite::client_async_tls_with_config;
 use tracing::{debug, error, info, warn};
 
 use crate::error::{DanmakuError, Result};
@@ -1195,6 +1196,99 @@ fn platform_tls_connector() -> Result<Connector> {
     Ok(Connector::Rustls(Arc::new(config)))
 }
 
+fn io_ws_error(message: impl Into<String>) -> tokio_tungstenite::tungstenite::Error {
+    tokio_tungstenite::tungstenite::Error::Io(std::io::Error::other(message.into()))
+}
+
+async fn connect_tcp_via_http_proxy(
+    ws_url: &str,
+    proxy: &str,
+) -> std::result::Result<TcpStream, tokio_tungstenite::tungstenite::Error> {
+    let ws = url::Url::parse(ws_url)
+        .map_err(|e| io_ws_error(format!("invalid WebSocket URL {ws_url}: {e}")))?;
+    let target_host = ws
+        .host_str()
+        .ok_or_else(|| io_ws_error(format!("WebSocket URL missing host: {ws_url}")))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let target_port = ws
+        .port_or_known_default()
+        .ok_or_else(|| io_ws_error(format!("WebSocket URL missing port: {ws_url}")))?;
+
+    let raw_proxy = proxy.trim();
+    let candidate = if raw_proxy.contains("://") {
+        raw_proxy.to_string()
+    } else {
+        format!("http://{raw_proxy}")
+    };
+    let proxy_url = url::Url::parse(&candidate)
+        .map_err(|e| io_ws_error(format!("invalid DOUYIN_PROXY URL {proxy}: {e}")))?;
+    if proxy_url.scheme() != "http" {
+        return Err(io_ws_error(format!(
+            "unsupported DOUYIN_PROXY scheme '{}': {proxy}",
+            proxy_url.scheme()
+        )));
+    }
+    let proxy_host = proxy_url
+        .host_str()
+        .ok_or_else(|| io_ws_error(format!("DOUYIN_PROXY missing host: {proxy}")))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let proxy_port = proxy_url
+        .port_or_known_default()
+        .ok_or_else(|| io_ws_error(format!("DOUYIN_PROXY missing port: {proxy}")))?;
+
+    let mut stream = TcpStream::connect((proxy_host.as_str(), proxy_port))
+        .await
+        .map_err(|e| {
+            io_ws_error(format!(
+                "connect DOUYIN_PROXY {proxy_host}:{proxy_port} failed: {e}"
+            ))
+        })?;
+    let _ = stream.set_nodelay(true);
+
+    let target = if target_host.contains(':') {
+        format!("[{target_host}]:{target_port}")
+    } else {
+        format!("{target_host}:{target_port}")
+    };
+    stream
+        .write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes())
+        .await
+        .map_err(|e| io_ws_error(format!("write CONNECT to DOUYIN_PROXY failed: {e}")))?;
+
+    let mut response = Vec::with_capacity(128);
+    let mut byte = [0u8; 1];
+    while response.len() < 8192 {
+        let n = stream.read(&mut byte).await.map_err(|e| {
+            io_ws_error(format!(
+                "read CONNECT response from DOUYIN_PROXY failed: {e}"
+            ))
+        })?;
+        if n == 0 {
+            return Err(io_ws_error("DOUYIN_PROXY closed connection during CONNECT"));
+        }
+        response.push(byte[0]);
+        if response.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    if !response.ends_with(b"\r\n\r\n") {
+        return Err(io_ws_error("DOUYIN_PROXY CONNECT response header too large"));
+    }
+    let status_line = String::from_utf8_lossy(&response)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    if status_line.split_whitespace().nth(1) != Some("200") {
+        return Err(io_ws_error(format!(
+            "DOUYIN_PROXY CONNECT rejected: {status_line}"
+        )));
+    }
+    Ok(stream)
+}
+
 async fn connect_websocket(
     conn_info: &ConnectionInfo,
     platform_name: &str,
@@ -1207,6 +1301,11 @@ async fn connect_websocket(
     let ws_config = WebSocketConfig::default()
         .max_message_size(Some(MAX_WS_MESSAGE_SIZE))
         .max_frame_size(Some(MAX_WS_FRAME_SIZE));
+    let proxy = conn_info
+        .proxy
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
 
     for (index, ws_url) in urls.enumerate() {
         debug!("{}: Connecting to {}", platform_name, ws_url);
@@ -1237,12 +1336,17 @@ async fn connect_websocket(
             None
         };
 
-        match tokio::time::timeout(
-            connect_timeout,
-            connect_async_tls_with_config(request, Some(ws_config), false, connector),
-        )
-        .await
-        {
+        let connect_result = tokio::time::timeout(connect_timeout, async {
+            if let Some(proxy) = proxy {
+                let stream = connect_tcp_via_http_proxy(ws_url, proxy).await?;
+                client_async_tls_with_config(request, stream, Some(ws_config), connector).await
+            } else {
+                connect_async_tls_with_config(request, Some(ws_config), false, connector).await
+            }
+        })
+        .await;
+
+        match connect_result {
             Ok(Ok((ws_stream, _))) => {
                 if index > 0 {
                     warn!(
