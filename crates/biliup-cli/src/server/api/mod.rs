@@ -44,6 +44,8 @@ pub mod live_media;
 pub mod live_preview;
 /// 录制中直播间的写盘速率（每秒轮询的瘦端点，供码率曲线）
 pub mod live_rates;
+/// 登录审计与登录 IP 黑名单
+pub mod login_audit;
 /// 切片工作台的标记
 pub mod markers;
 pub mod mosaic_frame;

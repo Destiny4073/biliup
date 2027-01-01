@@ -41,10 +41,12 @@ const MAX_TRACKED_REAUTHENTICATIONS: usize = 4096;
 const MAX_LOGIN_FAILURES: u32 = 5;
 const USER_LOGIN_LOCK: Duration = Duration::from_secs(60 * 60);
 const USER_LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(60 * 60);
-/// 同一客户端 IP 跨用户名（含通行密钥登录）在 1 天内累计失败 10 次锁定 1 天，防横向口令喷洒。
+/// 同一客户端 IP 跨用户名（含通行密钥登录）在 1 天内累计失败 10 次，直接把该 IP 永久加入黑名单
+/// （`login_ip_bans`），防横向口令喷洒；不再做 24 小时限流。
 const MAX_IP_LOGIN_FAILURES: u32 = 10;
-const IP_LOGIN_LOCK: Duration = Duration::from_secs(24 * 60 * 60);
 const IP_LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+/// 自动拉黑的 IP 在审计 / 黑名单里记的添加人。
+pub(crate) const AUTO_BAN_OPERATOR: &str = "系统自动";
 /// 限流表只在内存里；带严格 LRU 上界，任意数量外部 IP 也不能无界增长内存。
 const MAX_TRACKED_USERNAMES: usize = 4096;
 const MAX_TRACKED_IPS: usize = 4096;
@@ -420,7 +422,10 @@ impl SetupTokenState {
 struct Attempts {
     failures: u32,
     last_failure: Option<Instant>,
+    /// 单用户名 / 通行密钥占位桶的短时锁定截止时间
     locked_until: Option<Instant>,
+    /// 单 IP 跨用户名桶：累计失败达到阈值后永久标记，等待 / 已经写入黑名单
+    banned: bool,
 }
 
 impl Default for Attempts {
@@ -429,12 +434,16 @@ impl Default for Attempts {
             failures: 0,
             last_failure: None,
             locked_until: None,
+            banned: false,
         }
     }
 }
 
 impl Attempts {
     fn is_expired(&self, now: Instant, window: Duration) -> bool {
+        if self.banned {
+            return false;
+        }
         match self.locked_until {
             Some(until) => until <= now,
             None => self
@@ -548,12 +557,24 @@ struct LoginLimiterInner {
 }
 
 /// 双维度限流器，密码（`Backend::limiter`）与通行密钥登录（`Backend::passkey_limiter`）
-/// 各持有一份互不相通的实例：两者各自保持激进参数，但密码爆破不会锁死免密 Passkey 登录。
+/// 各持有一份互不相通的实例：密码爆破不会连坐免密 Passkey 的计数。
 /// - 同一 IP 对同一用户名 1 小时内失败 5 次锁 1 小时；
-/// - 同一 IP 跨用户名 1 天内累计失败 10 次锁 1 天；
+/// - 同一 IP 跨用户名 1 天内累计失败 10 次：标记该 IP 待拉黑，由调用方写入永久黑名单
+///   （`login_ip_bans`），不再做 24 小时限流；
 /// - 两张表均采用有界 LRU，任意海量随机 IP 或用户名也不会无界撑大内存。
 struct LoginLimiter {
     inner: Mutex<LoginLimiterInner>,
+}
+
+/// 一次登录尝试在限流器里的判定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttemptGate {
+    /// 放行；本次尝试已按失败预记账，成功由 [`LoginLimiter::record_success`] 回清。
+    Allowed,
+    /// 同一 IP 对该用户名（或通行密钥占位桶）失败过多，短时锁定。
+    Locked(Duration),
+    /// 同一 IP 跨用户名累计失败达到阈值：应立即把该 IP 永久加入黑名单。
+    BanIp,
 }
 
 impl Default for LoginLimiter {
@@ -584,7 +605,7 @@ impl LoginLimiter {
     }
 
     #[cfg(test)]
-    fn record_failure(&self, client_ip: Option<IpAddr>, username: &str, now: Instant) {
+    fn record_failure(&self, client_ip: Option<IpAddr>, username: &str, now: Instant) -> bool {
         let mut guard = self.inner.lock().unwrap();
         let ip = Self::canonical_ip(client_ip);
         let key = Self::key(client_ip, username);
@@ -596,16 +617,16 @@ impl LoginLimiter {
             USER_LOGIN_LOCK,
             now,
         );
-        Self::count(
+        Self::count_ip_failure(
             &mut guard.by_ip,
             ip,
             MAX_IP_LOGIN_FAILURES,
             IP_LOGIN_FAILURE_WINDOW,
-            IP_LOGIN_LOCK,
             now,
-        );
+        )
     }
 
+    /// 只查单用户名短时锁定剩余时间（跨用户名失败达到上限走 [`AttemptGate::BanIp`]）。
     fn retry_after(
         &self,
         client_ip: Option<IpAddr>,
@@ -613,20 +634,12 @@ impl LoginLimiter {
         now: Instant,
     ) -> Option<Duration> {
         let mut guard = self.inner.lock().unwrap();
-        let ip = Self::canonical_ip(client_ip);
         let key = Self::key(client_ip, username);
-        let user_wait =
-            Self::locked_remaining(&mut guard.by_ip_user, &key, now, USER_LOGIN_FAILURE_WINDOW);
-        let ip_wait = Self::locked_remaining(&mut guard.by_ip, &ip, now, IP_LOGIN_FAILURE_WINDOW);
-        match (user_wait, ip_wait) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        Self::locked_remaining(&mut guard.by_ip_user, &key, now, USER_LOGIN_FAILURE_WINDOW)
     }
 
-    /// 开始一次登录尝试：锁定中返回 `Err(retry_after)`。否则先把这次尝试按失败记账再放行，
+    /// 开始一次登录尝试：单用户名锁定中返回 [`AttemptGate::Locked`]；该 IP 已触发跨用户名
+    /// 失败上限则返回 [`AttemptGate::BanIp`]。否则先把这次尝试按失败记账再放行，
     /// 成功由 [`Self::record_success`] 清零。检查与记账在同一把锁里：还在校验密码的尝试也算数，
     /// 并发涌来的一批猜测里只有前 [`MAX_LOGIN_FAILURES`] 个能真正去校验，限流不会被并发绕过。
     fn begin_attempt(
@@ -634,15 +647,17 @@ impl LoginLimiter {
         client_ip: Option<IpAddr>,
         username: &str,
         now: Instant,
-    ) -> Result<(), Duration> {
+    ) -> AttemptGate {
         let mut guard = self.inner.lock().unwrap();
         let ip = Self::canonical_ip(client_ip);
         let key = Self::key(client_ip, username);
-        let user_wait =
-            Self::locked_remaining(&mut guard.by_ip_user, &key, now, USER_LOGIN_FAILURE_WINDOW);
-        let ip_wait = Self::locked_remaining(&mut guard.by_ip, &ip, now, IP_LOGIN_FAILURE_WINDOW);
-        if let Some(wait) = user_wait.into_iter().chain(ip_wait).max() {
-            return Err(wait);
+        if guard.by_ip.get_mut(&ip).is_some_and(|entry| entry.banned) {
+            return AttemptGate::BanIp;
+        }
+        if let Some(wait) =
+            Self::locked_remaining(&mut guard.by_ip_user, &key, now, USER_LOGIN_FAILURE_WINDOW)
+        {
+            return AttemptGate::Locked(wait);
         }
         Self::count(
             &mut guard.by_ip_user,
@@ -652,15 +667,17 @@ impl LoginLimiter {
             USER_LOGIN_LOCK,
             now,
         );
-        Self::count(
+        if Self::count_ip_failure(
             &mut guard.by_ip,
             ip,
             MAX_IP_LOGIN_FAILURES,
             IP_LOGIN_FAILURE_WINDOW,
-            IP_LOGIN_LOCK,
             now,
-        );
-        Ok(())
+        ) {
+            AttemptGate::BanIp
+        } else {
+            AttemptGate::Allowed
+        }
     }
 
     fn locked_remaining<K: Clone + Eq + std::hash::Hash>(
@@ -711,13 +728,40 @@ impl LoginLimiter {
         }
     }
 
+    /// 记一次单 IP 跨用户名失败；达到阈值时把该 IP 标成 `banned` 并返回 `true`（之后一直保持，
+    /// 直到管理员解封想重新计数或该条被 LRU 淘汰；持久黑名单由调用方写入数据库）。
+    fn count_ip_failure(
+        map: &mut BoundedLru<IpAddr, Attempts>,
+        ip: IpAddr,
+        threshold: u32,
+        window: Duration,
+        now: Instant,
+    ) -> bool {
+        let entry = map.get_or_insert_default(ip, |item| item.is_expired(now, window));
+        if entry.banned {
+            return true;
+        }
+        if entry
+            .last_failure
+            .is_some_and(|last| now.saturating_duration_since(last) > window)
+        {
+            *entry = Attempts::default();
+        }
+        entry.failures = entry.failures.saturating_add(1);
+        entry.last_failure = Some(now);
+        if entry.failures >= threshold {
+            entry.banned = true;
+        }
+        entry.banned
+    }
+
     fn record_success(&self, client_ip: Option<IpAddr>, username: &str) {
         let mut guard = self.inner.lock().unwrap();
         let ip = Self::canonical_ip(client_ip);
         let key = Self::key(client_ip, username);
         guard.by_ip_user.remove(&key);
         if let Some(ip_entry) = guard.by_ip.get_mut(&ip)
-            && ip_entry.locked_until.is_none()
+            && !ip_entry.banned
         {
             ip_entry.failures = ip_entry.failures.saturating_sub(1);
             if ip_entry.failures == 0 {
@@ -725,14 +769,34 @@ impl LoginLimiter {
             }
         }
     }
+
+    /// 管理员解封某个 IP 后清掉内存里该 IP 的跨用户名失败计数、拉黑标记，以及它在各用户名桶里
+    /// 的短时锁定，让它能重新尝试登录。
+    fn clear_ip(&self, client_ip: IpAddr) {
+        let ip = client_ip.to_canonical();
+        let mut guard = self.inner.lock().unwrap();
+        guard.by_ip.remove(&ip);
+        let stale: Vec<(IpAddr, String)> = guard
+            .by_ip_user
+            .entries
+            .keys()
+            .filter(|(addr, _)| *addr == ip)
+            .cloned()
+            .collect();
+        for key in stale {
+            guard.by_ip_user.remove(&key);
+        }
+    }
 }
 
-/// 登录认证结果（供 HTTP 登录接口区分密码错误与防爆破限流）。
+/// 登录认证结果（供 HTTP 登录接口区分密码错误、防爆破限流与 IP 拉黑）。
 #[derive(Debug)]
 pub enum AuthOutcome {
     Authenticated(User),
     InvalidCredentials,
     RateLimited { retry_after: Duration },
+    /// 单 IP 跨用户名失败达到上限，该 IP 已被永久拉黑
+    IpBanned,
 }
 
 /// 已登录状态下核对密码的结果。同样走登录限流：会话被盗的人不能借这些接口无限次猜密码。
@@ -741,6 +805,16 @@ pub enum CredentialCheck {
     Ok,
     Wrong,
     RateLimited { retry_after: Duration },
+    /// 单 IP 跨用户名失败达到上限，该 IP 已被永久拉黑
+    IpBanned,
+}
+
+/// 通行密钥登录入口被拦截的原因。
+#[derive(Debug)]
+pub enum PasskeyLoginBlocked {
+    RateLimited { retry_after: Duration },
+    /// 单 IP 跨用户名失败达到上限，该 IP 已被永久拉黑
+    IpBanned,
 }
 
 /// 一次在途的通行密钥登记 / 登录：挑战与信赖方只记在服务端内存里，[`PASSKEY_CHALLENGE_TTL`] 内有效、用一次即作废。
@@ -771,6 +845,33 @@ impl PasskeyChallenge {
     fn is_expired(&self) -> bool {
         self.created_at.elapsed() >= PASSKEY_CHALLENGE_TTL
     }
+}
+
+/// 登录审计只保留最近这么多行，写入时顺手清理更早的记录。
+const LOGIN_AUDIT_MAX_ROWS: i64 = 10_000;
+
+/// 一次登录尝试的审计记录（`login_audit` 表）。
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct LoginAuditEntry {
+    pub id: i64,
+    /// Unix 秒
+    pub at: i64,
+    pub ip: String,
+    pub username: String,
+    /// `password` | `passkey`
+    pub method: String,
+    /// `success` | `failure` | `blocked`
+    pub outcome: String,
+    pub reason: String,
+}
+
+/// 登录 IP 黑名单记录（`login_ip_bans` 表）。只能永久封禁，解封即删行。
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct LoginIpBan {
+    pub ip: String,
+    /// Unix 秒
+    pub created_at: i64,
+    pub created_by: String,
 }
 
 /// 认证后端
@@ -839,6 +940,8 @@ pub enum UpdateUserError {
     ReauthenticationRequired,
     #[error("too many failed attempts, try again later")]
     RateLimited { retry_after: Duration },
+    #[error("this IP address has been banned from logging in")]
+    IpBanned,
     #[error("database error")]
     Database(#[from] sqlx::Error),
     #[error("password hashing task failed")]
@@ -941,16 +1044,29 @@ impl Backend {
         None
     }
 
-    /// 开始一次通行密钥登录尝试：走 Passkey 专用的激进限流桶（同 IP 1 小时 5 次锁 1 小时、
-    /// 同 IP 1 天 10 次锁 1 天），与密码限流完全隔离。由签发挑战的 `/v1/webauthn/login/options`
-    /// 调用——一次登录尝试从发挑战开始就算数，只刷 options 不提交 `/login` 也会被锁定；
-    /// 未锁定则先记账再放行，防并发绕过；成功由 [`Self::record_passkey_login_success`] 回清本次记账。
-    pub(crate) fn begin_passkey_login_attempt(
+    /// 开始一次通行密钥登录尝试：走 Passkey 专用限流桶（同 IP 1 小时 5 次锁 1 小时；同 IP 1 天
+    /// 累计失败 10 次则把该 IP 永久加入黑名单），与密码限流完全隔离。由签发挑战的
+    /// `/v1/webauthn/login/options` 调用——一次登录尝试从发挑战开始就算数，只刷 options 不提交
+    /// `/login` 也会被锁定；未锁定则先记账再放行，防并发绕过；成功由
+    /// [`Self::record_passkey_login_success`] 回清本次记账。
+    pub(crate) async fn begin_passkey_login_attempt(
         &self,
         client_ip: Option<IpAddr>,
-    ) -> Result<(), Duration> {
-        self.passkey_limiter
-            .begin_attempt(client_ip, PASSKEY_LIMITER_USERNAME, Instant::now())
+    ) -> Result<(), PasskeyLoginBlocked> {
+        match self.passkey_limiter.begin_attempt(
+            client_ip,
+            PASSKEY_LIMITER_USERNAME,
+            Instant::now(),
+        ) {
+            AttemptGate::Allowed => Ok(()),
+            AttemptGate::Locked(retry_after) => {
+                Err(PasskeyLoginBlocked::RateLimited { retry_after })
+            }
+            AttemptGate::BanIp => {
+                self.auto_ban_ip(client_ip).await;
+                Err(PasskeyLoginBlocked::IpBanned)
+            }
+        }
     }
 
     /// 一次通行密钥登录成功：清掉 Passkey 占位桶失败计数（等价于密码登录成功后的单用户名重置），
@@ -958,6 +1074,15 @@ impl Backend {
     pub(crate) fn record_passkey_login_success(&self, client_ip: Option<IpAddr>) {
         self.passkey_limiter
             .record_success(client_ip, PASSKEY_LIMITER_USERNAME);
+    }
+
+    /// 单 IP 跨用户名失败达到上限：把该 IP 永久写入黑名单（`login_ip_bans`）。
+    /// 写库失败只打告警：内存里的拉黑标记还在，后续尝试会再次触发写库。
+    async fn auto_ban_ip(&self, client_ip: Option<IpAddr>) {
+        let Some(ip) = client_ip else { return };
+        if let Err(error) = self.ban_login_ip(ip, AUTO_BAN_OPERATOR).await {
+            tracing::warn!(error = ?error, "failed to auto-ban login IP");
+        }
     }
 
     /// 这个会话刚用通行密钥验证过身份：[`REAUTHENTICATION_TTL`] 之内允许设置密码等敏感操作。
@@ -999,8 +1124,15 @@ impl Backend {
                 },
             );
         }
-        if let Err(retry_after) = self.limiter.begin_attempt(client_ip, &user.username, now) {
-            return Ok(CredentialCheck::RateLimited { retry_after });
+        match self.limiter.begin_attempt(client_ip, &user.username, now) {
+            AttemptGate::Allowed => {}
+            AttemptGate::Locked(retry_after) => {
+                return Ok(CredentialCheck::RateLimited { retry_after });
+            }
+            AttemptGate::BanIp => {
+                self.auto_ban_ip(client_ip).await;
+                return Ok(CredentialCheck::IpBanned);
+            }
         }
         let hash = if user.has_password() {
             user.password_hash.clone()
@@ -1301,6 +1433,7 @@ impl Backend {
             CredentialCheck::RateLimited { retry_after } => {
                 return Err(UpdateUserError::RateLimited { retry_after });
             }
+            CredentialCheck::IpBanned => return Err(UpdateUserError::IpBanned),
         }
         let password_hash = hash_password(new_password).await?;
         self.set_own_password_if_current(&user, &password_hash)
@@ -1492,6 +1625,148 @@ impl Backend {
         Ok(())
     }
 
+    /// 记一条登录尝试审计（成功 / 失败 / 被黑名单拦截）。写审计失败不影响登录流程，只打告警日志。
+    pub async fn audit_login(
+        &self,
+        client_ip: Option<IpAddr>,
+        username: &str,
+        method: &str,
+        outcome: &str,
+        reason: &str,
+    ) {
+        let ip = client_ip
+            .map(|ip| ip.to_canonical().to_string())
+            .unwrap_or_default();
+        // 未登录请求里的用户名不可信，截断到合法用户名长度再存
+        let username: String = username.chars().take(MAX_USERNAME_CHARS).collect();
+        let result = async {
+            sqlx::query(
+                "INSERT INTO login_audit (at, ip, username, method, outcome, reason) \
+                 VALUES (unixepoch(), ?, ?, ?, ?, ?)",
+            )
+            .bind(&ip)
+            .bind(&username)
+            .bind(method)
+            .bind(outcome)
+            .bind(reason)
+            .execute(&self.db)
+            .await?;
+            sqlx::query(
+                "DELETE FROM login_audit WHERE id <= \
+                 COALESCE((SELECT MAX(id) FROM login_audit), 0) - ?",
+            )
+            .bind(LOGIN_AUDIT_MAX_ROWS)
+            .execute(&self.db)
+            .await?;
+            Ok::<(), sqlx::Error>(())
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(error = ?error, "failed to record login audit entry");
+        }
+    }
+
+    /// 查某个 IP 当前是否在黑名单内（黑名单只能永久封禁，没有过期时间）。
+    pub async fn login_ip_ban(&self, client_ip: IpAddr) -> Result<Option<LoginIpBan>, sqlx::Error> {
+        let ip = client_ip.to_canonical().to_string();
+        sqlx::query_as::<_, LoginIpBan>("SELECT ip, created_at, created_by FROM login_ip_bans WHERE ip = ?")
+            .bind(ip)
+            .fetch_optional(&self.db)
+            .await
+    }
+
+    /// 黑名单列表（新的在前）。
+    pub async fn list_login_ip_bans(&self) -> Result<Vec<LoginIpBan>, sqlx::Error> {
+        sqlx::query_as::<_, LoginIpBan>(
+            "SELECT ip, created_at, created_by FROM login_ip_bans \
+             ORDER BY created_at DESC, ip",
+        )
+        .fetch_all(&self.db)
+        .await
+    }
+
+    /// 把某个 IP 加入黑名单（永久封禁）。已存在时保留原有记录，不覆盖添加人与时间。
+    pub async fn ban_login_ip(
+        &self,
+        client_ip: IpAddr,
+        created_by: &str,
+    ) -> Result<LoginIpBan, sqlx::Error> {
+        let ip = client_ip.to_canonical().to_string();
+        sqlx::query(
+            "INSERT INTO login_ip_bans (ip, created_at, created_by) VALUES (?1, unixepoch(), ?2) \
+             ON CONFLICT(ip) DO NOTHING",
+        )
+        .bind(&ip)
+        .bind(created_by)
+        .execute(&self.db)
+        .await?;
+        sqlx::query_as::<_, LoginIpBan>("SELECT ip, created_at, created_by FROM login_ip_bans WHERE ip = ?")
+            .bind(ip)
+            .fetch_one(&self.db)
+            .await
+    }
+
+    /// 解除 IP 黑名单；返回是否确有这条记录。同时清掉进程内两个限流器对该 IP 的失败计数与拉黑标记，
+    /// 否则解封后的下一次尝试还会立刻被内存标记再次拉黑。
+    pub async fn unban_login_ip(&self, client_ip: IpAddr) -> Result<bool, sqlx::Error> {
+        let ip = client_ip.to_canonical().to_string();
+        let affected = sqlx::query("DELETE FROM login_ip_bans WHERE ip = ?")
+            .bind(ip)
+            .execute(&self.db)
+            .await?
+            .rows_affected();
+        if affected > 0 {
+            self.limiter.clear_ip(client_ip);
+            self.passkey_limiter.clear_ip(client_ip);
+        }
+        Ok(affected > 0)
+    }
+
+    /// 分页查登录审计（新的在前）。`outcome` 为空不限结果；`ip_filter` 为空不限 IP（子串匹配）。
+    pub async fn list_login_audit(
+        &self,
+        limit: i64,
+        offset: i64,
+        outcome: Option<&str>,
+        ip_filter: Option<&str>,
+    ) -> Result<(Vec<LoginAuditEntry>, i64), sqlx::Error> {
+        let mut clauses: Vec<&str> = Vec::new();
+        if outcome.is_some() {
+            clauses.push("outcome = ?");
+        }
+        if ip_filter.is_some() {
+            clauses.push("instr(ip, ?) > 0");
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
+        };
+
+        let count_sql = format!("SELECT COUNT(*) FROM login_audit{where_sql}");
+        let mut count_query = sqlx::query_scalar::<_, i64>(&count_sql);
+        let list_sql = format!(
+            "SELECT id, at, ip, username, method, outcome, reason FROM login_audit{where_sql} \
+             ORDER BY id DESC LIMIT ? OFFSET ?"
+        );
+        let mut list_query = sqlx::query_as::<_, LoginAuditEntry>(&list_sql);
+        if let Some(outcome) = outcome {
+            count_query = count_query.bind(outcome);
+            list_query = list_query.bind(outcome);
+        }
+        if let Some(ip) = ip_filter {
+            count_query = count_query.bind(ip);
+            list_query = list_query.bind(ip);
+        }
+        let total = count_query.fetch_one(&self.db).await?;
+        let items = list_query
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.db)
+            .await?;
+        Ok((items, total))
+    }
+
     /// Password verification and hashing can take long enough for another request to
     /// reset credentials or revoke sessions. Only the verified account version may
     /// authorize this password change.
@@ -1553,11 +1828,18 @@ impl Backend {
             }
             return Ok(AuthOutcome::InvalidCredentials);
         }
-        if let Err(retry_after) =
-            self.limiter
-                .begin_attempt(client_ip, &creds.username, Instant::now())
+        match self
+            .limiter
+            .begin_attempt(client_ip, &creds.username, Instant::now())
         {
-            return Ok(AuthOutcome::RateLimited { retry_after });
+            AttemptGate::Allowed => {}
+            AttemptGate::Locked(retry_after) => {
+                return Ok(AuthOutcome::RateLimited { retry_after });
+            }
+            AttemptGate::BanIp => {
+                self.auto_ban_ip(client_ip).await;
+                return Ok(AuthOutcome::IpBanned);
+            }
         }
         let user = self
             .find_by_username(&creds.username)
@@ -1593,7 +1875,9 @@ impl AuthnBackend for Backend {
     ) -> Result<Option<Self::User>, Self::Error> {
         match self.authenticate_from_ip(creds, None).await? {
             AuthOutcome::Authenticated(user) => Ok(Some(user)),
-            AuthOutcome::InvalidCredentials | AuthOutcome::RateLimited { .. } => Ok(None),
+            AuthOutcome::InvalidCredentials
+            | AuthOutcome::RateLimited { .. }
+            | AuthOutcome::IpBanned => Ok(None),
         }
     }
 
@@ -2290,13 +2574,20 @@ mod tests {
         let (_dir, backend) = backend().await;
         let ip: IpAddr = "203.0.113.8".parse().unwrap();
 
-        // 前 5 次尝试放行（第 5 次记账后桶锁定 1 小时），第 6 次起直接拒绝：激进参数不变
+        // 前 5 次尝试放行（第 5 次记账后占位桶锁定 1 小时），第 6 次起直接拒绝：激进参数不变
         for _ in 0..MAX_LOGIN_FAILURES {
-            assert!(backend.begin_passkey_login_attempt(Some(ip)).is_ok());
+            assert!(backend.begin_passkey_login_attempt(Some(ip)).await.is_ok());
         }
         assert!(passkey_locked(&backend, ip));
-        let retry = backend.begin_passkey_login_attempt(Some(ip)).unwrap_err();
-        assert!((Duration::from_secs(3500)..=Duration::from_secs(3600)).contains(&retry));
+        let blocked = backend
+            .begin_passkey_login_attempt(Some(ip))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            blocked,
+            PasskeyLoginBlocked::RateLimited { retry_after }
+                if (Duration::from_secs(3500)..=Duration::from_secs(3600)).contains(&retry_after)
+        ));
 
         // Passkey 限流桶锁定完全不碰密码限流器
         assert!(
@@ -2313,8 +2604,8 @@ mod tests {
 
         // 另一个 IP 上：成功一次回清占位桶，并把 Passkey 单 IP 桶减去本次预记的一次
         let ip2: IpAddr = "203.0.113.9".parse().unwrap();
-        assert!(backend.begin_passkey_login_attempt(Some(ip2)).is_ok());
-        assert!(backend.begin_passkey_login_attempt(Some(ip2)).is_ok());
+        assert!(backend.begin_passkey_login_attempt(Some(ip2)).await.is_ok());
+        assert!(backend.begin_passkey_login_attempt(Some(ip2)).await.is_ok());
         backend.record_passkey_login_success(Some(ip2));
         let guard = backend.passkey_limiter.inner.lock().unwrap();
         assert!(
@@ -2331,45 +2622,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn password_ip_day_lock_does_not_lock_passkey_login() {
+    async fn password_ip_spray_auto_bans_ip_permanently() {
         let (_dir, backend) = backend().await;
         let ip: IpAddr = "203.0.113.77".parse().unwrap();
 
-        // 密码侧两次失败 + 4 次 Passkey 失败互不累计
+        // 密码侧两次失败 + Passkey 失败互不累计（两个限流器各算各的）
         for _ in 0..2 {
-            assert!(backend.begin_passkey_login_attempt(Some(ip)).is_ok());
+            assert!(backend.begin_passkey_login_attempt(Some(ip)).await.is_ok());
         }
         assert!(!passkey_locked(&backend, ip));
 
-        // 密码侧 alice 错 5 次（锁 1 小时）+ bob 错 5 次：密码 IP 总桶凑满 10 次，锁 1 天
-        for username in ["alice", "bob"] {
-            for _ in 0..MAX_LOGIN_FAILURES {
-                assert!(matches!(
-                    backend
-                        .authenticate_from_ip(credentials(username, "wrong-pass"), Some(ip))
-                        .await
-                        .unwrap(),
-                    AuthOutcome::InvalidCredentials
-                ));
-            }
+        // alice 错 5 次（单用户名桶锁 1 小时）+ bob 错 4 次：IP 总桶累计 9 次
+        for _ in 0..MAX_LOGIN_FAILURES {
+            assert!(matches!(
+                backend
+                    .authenticate_from_ip(credentials("alice", "wrong-pass"), Some(ip))
+                    .await
+                    .unwrap(),
+                AuthOutcome::InvalidCredentials
+            ));
         }
+        for _ in 0..(MAX_IP_LOGIN_FAILURES - MAX_LOGIN_FAILURES - 1) {
+            assert!(matches!(
+                backend
+                    .authenticate_from_ip(credentials("bob", "wrong-pass"), Some(ip))
+                    .await
+                    .unwrap(),
+                AuthOutcome::InvalidCredentials
+            ));
+        }
+        assert!(backend.login_ip_ban(ip).await.unwrap().is_none());
+
+        // 第 10 次跨用户名失败：不再锁 24 小时，直接把该 IP 永久写入黑名单
+        assert!(matches!(
+            backend
+                .authenticate_from_ip(credentials("bob", "wrong-pass"), Some(ip))
+                .await
+                .unwrap(),
+            AuthOutcome::IpBanned
+        ));
+        assert!(
+            backend.login_ip_ban(ip).await.unwrap().is_some(),
+            "达到跨用户名失败上限后必须写入永久黑名单"
+        );
         assert!(matches!(
             backend
                 .authenticate_from_ip(credentials("carol", "password-1"), Some(ip))
                 .await
                 .unwrap(),
-            AuthOutcome::RateLimited { retry_after }
-                if retry_after >= Duration::from_secs(86000)
+            AuthOutcome::IpBanned
         ));
 
-        // 同一 IP 密码登录被锁 1 天，通行密钥登录照样能发挑战、能尝试
-        assert!(!passkey_locked(&backend, ip));
-        assert!(backend.begin_passkey_login_attempt(Some(ip)).is_ok());
+        // 管理员解封：删掉黑名单记录并清掉内存标记，该 IP 可以重新尝试
+        assert!(backend.unban_login_ip(ip).await.unwrap());
+        assert!(backend.login_ip_ban(ip).await.unwrap().is_none());
+        assert!(matches!(
+            backend
+                .authenticate_from_ip(credentials("carol", "password-1"), Some(ip))
+                .await
+                .unwrap(),
+            AuthOutcome::InvalidCredentials
+        ));
 
-        // 反方向也成立：另一个 IP 的 Passkey 自身触发 5 次/1 小时锁定后，该 IP 的密码登录仍可尝试
+        // 另一个 IP 的 Passkey 自身触发 5 次/1 小时锁定后，该 IP 的密码登录仍可尝试
         let ip3: IpAddr = "203.0.113.78".parse().unwrap();
         for _ in 0..MAX_LOGIN_FAILURES {
-            assert!(backend.begin_passkey_login_attempt(Some(ip3)).is_ok());
+            assert!(backend.begin_passkey_login_attempt(Some(ip3)).await.is_ok());
         }
         assert!(passkey_locked(&backend, ip3));
         assert!(matches!(
@@ -2577,29 +2895,31 @@ mod tests {
     }
 
     #[test]
-    fn single_ip_username_spray_locks_that_ip_only() {
+    fn single_ip_username_spray_bans_that_ip_only() {
         let limiter = LoginLimiter::default();
         let start = Instant::now();
         let spray_ip: IpAddr = "203.0.113.99".parse().unwrap();
         let clean_ip: IpAddr = "198.51.100.42".parse().unwrap();
 
-        for i in 0..MAX_IP_LOGIN_FAILURES {
-            assert!(
-                limiter
-                    .begin_attempt(Some(spray_ip), &format!("victim-{i}"), start)
-                    .is_ok()
+        for i in 0..(MAX_IP_LOGIN_FAILURES - 1) {
+            assert_eq!(
+                limiter.begin_attempt(Some(spray_ip), &format!("victim-{i}"), start),
+                AttemptGate::Allowed
             );
         }
-        assert!(
-            limiter
-                .begin_attempt(Some(spray_ip), "another-victim", start)
-                .is_err(),
-            "单 IP 跨用户名累计失败达阈值后必须封禁该 IP"
+        assert_eq!(
+            limiter.begin_attempt(Some(spray_ip), "victim-last", start),
+            AttemptGate::BanIp,
+            "单 IP 跨用户名累计失败达阈值时立即要求永久拉黑该 IP"
         );
-        assert!(
-            limiter
-                .begin_attempt(Some(clean_ip), "another-victim", start)
-                .is_ok(),
+        assert_eq!(
+            limiter.begin_attempt(Some(spray_ip), "another-victim", start),
+            AttemptGate::BanIp,
+            "已标记拉黑的 IP 后续尝试持续要求封禁"
+        );
+        assert_eq!(
+            limiter.begin_attempt(Some(clean_ip), "another-victim", start),
+            AttemptGate::Allowed,
             "其它正常 IP 不受喷洒 IP 影响"
         );
     }

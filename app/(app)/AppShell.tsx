@@ -161,6 +161,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
 
 /** 不在侧栏里、但同样需要权限的子页面（按前缀匹配，先匹配到的生效） */
 const EXTRA_PAGE_PERMS: { prefix: string; perm: Permission }[] = [
+  { prefix: '/runtime/audit', perm: 'user.manage' },
   { prefix: '/runtime/logs', perm: 'log.view' },
   { prefix: '/logviewer', perm: 'log.view' },
   { prefix: '/nodes', perm: 'streamer.view' },

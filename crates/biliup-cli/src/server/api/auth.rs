@@ -178,6 +178,47 @@ pub(crate) fn real_client_ip(
     Some(client_ip_from_trusted(peer_ip, headers, &trusted_proxies()))
 }
 
+/// 登录审计 / 黑名单里的方式与结果常量，与迁移里的 CHECK 约束一致。
+pub(crate) const LOGIN_METHOD_PASSWORD: &str = "password";
+pub(crate) const LOGIN_METHOD_PASSKEY: &str = "passkey";
+pub(crate) const LOGIN_OUTCOME_SUCCESS: &str = "success";
+pub(crate) const LOGIN_OUTCOME_FAILURE: &str = "failure";
+pub(crate) const LOGIN_OUTCOME_BLOCKED: &str = "blocked";
+
+/// 登录限流、IP 黑名单、并发繁忙等统一对外响应：只提示「登录尝试过于频繁」，
+/// 不暴露剩余锁定时长，也不暴露该 IP 是否已被拉黑（403/时长差异都可能给攻击者反馈）。
+pub(crate) fn login_rate_limited_response() -> axum::response::Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(serde_json::json!({ "message": "登录尝试过于频繁，请稍后再试" })),
+    )
+        .into_response()
+}
+
+/// 登录入口共用的 IP 黑名单检查：命中时记一条 blocked 审计并返回统一的限流响应。
+/// 查库失败按不封禁处理（fail-open），只打告警，避免数据库抖动把所有人挡在门外。
+pub(crate) async fn reject_banned_ip(
+    backend: &Backend,
+    client_ip: Option<IpAddr>,
+    username: &str,
+    method: &str,
+) -> Option<axum::response::Response> {
+    let ip = client_ip?;
+    match backend.login_ip_ban(ip).await {
+        Ok(Some(_ban)) => {
+            backend
+                .audit_login(Some(ip), username, method, LOGIN_OUTCOME_BLOCKED, "ip_banned")
+                .await;
+            Some(login_rate_limited_response())
+        }
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(error = ?error, "failed to check login IP ban");
+            None
+        }
+    }
+}
+
 pub(crate) fn request_requires_setup_token(
     backend: &Backend,
     peer: Option<SocketAddr>,
@@ -313,16 +354,32 @@ mod post {
         Json(creds): Json<Credentials>,
     ) -> impl IntoResponse {
         let client_ip = super::real_client_ip(peer, &headers);
+        if let Some(response) = super::reject_banned_ip(
+            &auth_session.backend,
+            client_ip,
+            &creds.username,
+            super::LOGIN_METHOD_PASSWORD,
+        )
+        .await
+        {
+            return response;
+        }
         let Some(_permit) = auth_session.backend.try_acquire_login_slot() else {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                [(axum::http::header::RETRY_AFTER, "1".to_string())],
-                Json(serde_json::json!({ "message": "登录请求繁忙，请稍后再试" })),
-            )
-                .into_response();
+            auth_session
+                .backend
+                .audit_login(
+                    client_ip,
+                    &creds.username,
+                    super::LOGIN_METHOD_PASSWORD,
+                    super::LOGIN_OUTCOME_FAILURE,
+                    "busy",
+                )
+                .await;
+            return super::login_rate_limited_response();
         };
 
         info!("Web login attempt");
+        let audit_username = creds.username.clone();
         let user = match auth_session
             .backend
             .authenticate_from_ip(creds, client_ip)
@@ -330,6 +387,16 @@ mod post {
         {
             Ok(AuthOutcome::Authenticated(user)) => user,
             Ok(AuthOutcome::InvalidCredentials) => {
+                auth_session
+                    .backend
+                    .audit_login(
+                        client_ip,
+                        &audit_username,
+                        super::LOGIN_METHOD_PASSWORD,
+                        super::LOGIN_OUTCOME_FAILURE,
+                        "invalid_credentials",
+                    )
+                    .await;
                 info!("Invalid credentials");
                 return (
                     StatusCode::UNAUTHORIZED,
@@ -337,16 +404,43 @@ mod post {
                 )
                     .into_response();
             }
-            Ok(AuthOutcome::RateLimited { retry_after }) => {
-                let secs = retry_after.as_secs().max(1).to_string();
-                return (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    [(axum::http::header::RETRY_AFTER, secs)],
-                    Json(serde_json::json!({ "message": "登录尝试过于频繁，请稍后再试" })),
-                )
-                    .into_response();
+            Ok(AuthOutcome::RateLimited { .. }) => {
+                auth_session
+                    .backend
+                    .audit_login(
+                        client_ip,
+                        &audit_username,
+                        super::LOGIN_METHOD_PASSWORD,
+                        super::LOGIN_OUTCOME_FAILURE,
+                        "rate_limited",
+                    )
+                    .await;
+                return super::login_rate_limited_response();
+            }
+            Ok(AuthOutcome::IpBanned) => {
+                auth_session
+                    .backend
+                    .audit_login(
+                        client_ip,
+                        &audit_username,
+                        super::LOGIN_METHOD_PASSWORD,
+                        super::LOGIN_OUTCOME_BLOCKED,
+                        "ip_banned",
+                    )
+                    .await;
+                return super::login_rate_limited_response();
             }
             Err(error) => {
+                auth_session
+                    .backend
+                    .audit_login(
+                        client_ip,
+                        &audit_username,
+                        super::LOGIN_METHOD_PASSWORD,
+                        super::LOGIN_OUTCOME_FAILURE,
+                        "error",
+                    )
+                    .await;
                 tracing::error!(error = %error, "Web login failed");
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -357,6 +451,16 @@ mod post {
         };
 
         if auth_session.login(&user).await.is_err() {
+            auth_session
+                .backend
+                .audit_login(
+                    client_ip,
+                    &user.username,
+                    super::LOGIN_METHOD_PASSWORD,
+                    super::LOGIN_OUTCOME_FAILURE,
+                    "session_error",
+                )
+                .await;
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "message": "登录服务暂时不可用，请稍后重试" })),
@@ -364,6 +468,16 @@ mod post {
                 .into_response();
         }
 
+        auth_session
+            .backend
+            .audit_login(
+                client_ip,
+                &user.username,
+                super::LOGIN_METHOD_PASSWORD,
+                super::LOGIN_OUTCOME_SUCCESS,
+                "",
+            )
+            .await;
         info!("Successfully logged in as {}", user.username);
         StatusCode::OK.into_response()
     }
@@ -855,7 +969,14 @@ mod tests {
         sixth.extensions_mut().insert(ConnectInfo(attacker));
         let limited = app.clone().oneshot(sixth).await.unwrap();
         assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert!(limited.headers().contains_key(header::RETRY_AFTER));
+        assert!(
+            !limited.headers().contains_key(header::RETRY_AFTER),
+            "不暴露剩余锁定时长"
+        );
+        let limited_body: Value =
+            serde_json::from_slice(&to_bytes(limited.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(limited_body["message"], json!("登录尝试过于频繁，请稍后再试"));
 
         let mut admin_req = Request::builder()
             .method("POST")

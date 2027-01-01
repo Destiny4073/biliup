@@ -452,7 +452,10 @@ pub fn required_permission(method: &Method, route: &str, raw_path: &str) -> Opti
         | "/v1/web-users/roles"
         | "/v1/web-users/{id}"
         | "/v1/web-users/{id}/logout-all"
-        | "/v1/web-users/{id}/passkey" => UserManage,
+        | "/v1/web-users/{id}/passkey"
+        | "/v1/login-audit"
+        | "/v1/login-ip-bans"
+        | "/v1/login-ip-bans/{ip}" => UserManage,
         _ => return None,
     };
     Some(permission)
@@ -487,6 +490,7 @@ mod tests {
             include_str!("../router.rs"),
             include_str!("../app.rs"),
             include_str!("../api/web_users.rs"),
+            include_str!("../api/login_audit.rs"),
             include_str!("../api/webauthn.rs"),
             include_str!("../api/fleet.rs"),
             include_str!("../api/fleet_ha.rs"),

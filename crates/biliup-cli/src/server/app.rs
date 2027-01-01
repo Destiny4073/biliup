@@ -3,7 +3,7 @@ use axum::http;
 use crate::server;
 use crate::server::api::spa::static_handler;
 use crate::server::api::ws::ws_logs;
-use crate::server::api::{access, auth, web_users, webauthn};
+use crate::server::api::{access, auth, login_audit, web_users, webauthn};
 use crate::server::errors::{AppError, AppResult};
 use crate::server::fleet::Fleet;
 use crate::server::infrastructure::service_register::ServiceRegister;
@@ -415,6 +415,7 @@ fn with_optional_auth_and_dev_cors(
 ) -> axum::Router<()> {
     if enable_login_guard {
         app.merge(web_users::admin_router())
+            .merge(login_audit::admin_router())
             .route_layer(from_fn(access::require_permission))
             .merge(web_users::me_router())
             .merge(webauthn::me_router())

@@ -10,12 +10,12 @@
 //! - 没有密码的账号设置密码：先刷一次自己的通行密钥（`/v1/me/reauth`），当前会话随后几分钟内有效。
 
 use crate::server::infrastructure::users::{
-    AuthSession, ChallengePurpose, CredentialCheck, PasskeyChallenge, PasskeySummary,
-    UpdateUserError, validate_passkey_name,
+    AuthSession, Backend, ChallengePurpose, CredentialCheck, PasskeyChallenge, PasskeyLoginBlocked,
+    PasskeySummary, UpdateUserError, validate_passkey_name,
 };
 use crate::server::infrastructure::webauthn::{self, RelyingParty};
 use axum::extract::ConnectInfo;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, post};
 use axum::{Extension, Json, Router};
@@ -60,34 +60,11 @@ fn internal(error: impl std::fmt::Debug) -> Response {
 }
 
 fn busy() -> Response {
-    (
-        StatusCode::TOO_MANY_REQUESTS,
-        [(header::RETRY_AFTER, "1".to_string())],
-        Json(json!({ "message": "登录请求繁忙，请稍后再试" })),
-    )
-        .into_response()
+    super::auth::login_rate_limited_response()
 }
 
 fn bad_request(text: &str) -> Response {
     message(StatusCode::BAD_REQUEST, text)
-}
-
-fn rate_limited(retry_after: std::time::Duration) -> Response {
-    let seconds = (retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0)).max(1);
-    let minutes = (seconds + 59) / 60;
-    let wait_text = if minutes >= 60 {
-        format!("{} 小时", (minutes + 59) / 60)
-    } else {
-        format!("{minutes} 分钟")
-    };
-    (
-        StatusCode::TOO_MANY_REQUESTS,
-        [(header::RETRY_AFTER, seconds.to_string())],
-        Json(json!({
-            "message": format!("登录失败次数已达上限，请约 {wait_text}后再试，或使用密码登录"),
-        })),
-    )
-        .into_response()
 }
 
 /// 发挑战：把调用方已按请求头确定好的信赖方与用途记进挑战，返回 (挑战 ID, 挑战原文) 的 base64url。
@@ -144,6 +121,7 @@ fn passkey_error(error: UpdateUserError) -> Response {
         UpdateUserError::ReauthenticationRequired => {
             message(StatusCode::FORBIDDEN, "请先用通行密钥验证身份")
         }
+        UpdateUserError::IpBanned => super::auth::login_rate_limited_response(),
         error => internal(error),
     }
 }
@@ -169,16 +147,8 @@ async fn confirm_password(
     {
         Ok(CredentialCheck::Ok) => None,
         Ok(CredentialCheck::Wrong) => Some(bad_request("密码不正确")),
-        Ok(CredentialCheck::RateLimited { retry_after }) => {
-            let secs = retry_after.as_secs().max(1).to_string();
-            Some(
-                (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    [(header::RETRY_AFTER, secs)],
-                    Json(json!({ "message": "尝试次数过多，请稍后再试" })),
-                )
-                    .into_response(),
-            )
+        Ok(CredentialCheck::RateLimited { .. }) | Ok(CredentialCheck::IpBanned) => {
+            Some(super::auth::login_rate_limited_response())
         }
         Err(error) => Some(internal(error)),
     }
@@ -202,19 +172,55 @@ async fn login_options(
     headers: HeaderMap,
 ) -> Response {
     let client_ip = client_ip(peer, &headers);
+    if let Some(response) = super::auth::reject_banned_ip(
+        &auth_session.backend,
+        client_ip,
+        "",
+        super::auth::LOGIN_METHOD_PASSKEY,
+    )
+    .await
+    {
+        return response;
+    }
     // 先校验来源/信赖方：格式不对的请求不消耗失败次数（与密码登录参数非法不记账一致）
     let rp = match RelyingParty::from_headers(&headers) {
         Ok(rp) => rp,
         Err(text) => return bad_request(text),
     };
     let Some(_permit) = auth_session.backend.try_acquire_login_slot() else {
+        auth_session
+            .backend
+            .audit_login(
+                client_ip,
+                "",
+                super::auth::LOGIN_METHOD_PASSKEY,
+                super::auth::LOGIN_OUTCOME_FAILURE,
+                "busy",
+            )
+            .await;
         return busy();
     };
     // 与密码登录同一套 IP 限流：一次尝试从签发挑战就开始，先按失败记账、登录成功再回清
     // （见 `login_with_passkey`）。记在这里而不是 `/login`：这是公开且会写会话的入口，
     // 不记的话只刷 options、从不提交 `/login` 就永远不计入失败次数，可以把会话表与挑战池刷爆。
-    if let Err(retry_after) = auth_session.backend.begin_passkey_login_attempt(client_ip) {
-        return rate_limited(retry_after);
+    match auth_session.backend.begin_passkey_login_attempt(client_ip).await {
+        Ok(()) => {}
+        Err(PasskeyLoginBlocked::RateLimited { .. }) => {
+            return super::auth::login_rate_limited_response();
+        }
+        Err(PasskeyLoginBlocked::IpBanned) => {
+            auth_session
+                .backend
+                .audit_login(
+                    client_ip,
+                    "",
+                    super::auth::LOGIN_METHOD_PASSKEY,
+                    super::auth::LOGIN_OUTCOME_BLOCKED,
+                    "ip_banned",
+                )
+                .await;
+            return super::auth::login_rate_limited_response();
+        }
     }
     let (id, challenge) = match issue_challenge(
         &auth_session,
@@ -253,7 +259,27 @@ async fn login_with_passkey(
     Json(body): Json<PasskeyLogin>,
 ) -> Response {
     let client_ip = client_ip(peer, &headers);
+    if let Some(response) = super::auth::reject_banned_ip(
+        &auth_session.backend,
+        client_ip,
+        "",
+        super::auth::LOGIN_METHOD_PASSKEY,
+    )
+    .await
+    {
+        return response;
+    }
     let Some(_permit) = auth_session.backend.try_acquire_login_slot() else {
+        auth_session
+            .backend
+            .audit_login(
+                client_ip,
+                "",
+                super::auth::LOGIN_METHOD_PASSKEY,
+                super::auth::LOGIN_OUTCOME_FAILURE,
+                "busy",
+            )
+            .await;
         return busy();
     };
     // 本次尝试在 `login/options` 签发挑战时已经先记过一笔失败（与密码登录「先记账、成功回清」
@@ -273,12 +299,54 @@ async fn attempt_passkey_login(
     client_ip: Option<IpAddr>,
     body: &PasskeyLogin,
 ) -> Result<(), Response> {
-    let state = take_challenge(auth_session, &body.id)?;
+    let state = match take_challenge(auth_session, &body.id) {
+        Ok(state) => state,
+        Err(response) => {
+            auth_session
+                .backend
+                .audit_login(
+                    client_ip,
+                    "",
+                    super::auth::LOGIN_METHOD_PASSKEY,
+                    super::auth::LOGIN_OUTCOME_FAILURE,
+                    "invalid_challenge",
+                )
+                .await;
+            return Err(response);
+        }
+    };
     if state.purpose != ChallengePurpose::Login {
+        auth_session
+            .backend
+            .audit_login(
+                client_ip,
+                "",
+                super::auth::LOGIN_METHOD_PASSKEY,
+                super::auth::LOGIN_OUTCOME_FAILURE,
+                "invalid_challenge",
+            )
+            .await;
         return Err(bad_request("请求无效，请重试"));
     }
     info!("Web passkey login attempt");
     finish_login(auth_session, client_ip, &state, &body.credential).await
+}
+
+async fn record_passkey_failure(
+    backend: &Backend,
+    client_ip: Option<IpAddr>,
+    username: &str,
+    reason: &str,
+) {
+    backend
+        .audit_login(
+            client_ip,
+            username,
+            super::auth::LOGIN_METHOD_PASSKEY,
+            super::auth::LOGIN_OUTCOME_FAILURE,
+            reason,
+        )
+        .await;
 }
 
 async fn finish_login(
@@ -290,16 +358,28 @@ async fn finish_login(
     let backend = auth_session.backend.clone();
     let raw_id = match webauthn::credential_id(credential) {
         Ok(raw_id) => raw_id,
-        Err(_) => return Err(bad_request("浏览器返回的通行密钥数据无效")),
+        Err(_) => {
+            record_passkey_failure(&backend, client_ip, "", "invalid_credential").await;
+            return Err(bad_request("浏览器返回的通行密钥数据无效"));
+        }
     };
     let Some(passkey) = backend
         .passkey_by_credential_id(&raw_id)
         .await
         .map_err(internal)?
     else {
+        record_passkey_failure(&backend, client_ip, "", "unknown_credential").await;
         info!("Passkey login with an unknown credential");
         return Err(message(StatusCode::UNAUTHORIZED, "通行密钥无效或已被移除"));
     };
+    // 失败审计里带上这条凭据所属的账号（查不到就空着，不影响登录流程）
+    let passkey_owner = backend
+        .find_by_id(passkey.user_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|user| user.username)
+        .unwrap_or_default();
     let assertion = match webauthn::verify_assertion(
         &state.rp,
         &state.challenge,
@@ -309,6 +389,7 @@ async fn finish_login(
     ) {
         Ok(assertion) => assertion,
         Err(error) => {
+            record_passkey_failure(&backend, client_ip, &passkey_owner, "assertion_rejected").await;
             info!("Passkey assertion rejected: {error}");
             return Err(message(
                 StatusCode::UNAUTHORIZED,
@@ -321,6 +402,7 @@ async fn finish_login(
     if let Some(handle) = &assertion.user_handle
         && handle.as_slice() != user_id.as_slice()
     {
+        record_passkey_failure(&backend, client_ip, &passkey_owner, "user_mismatch").await;
         info!("Passkey user handle does not match its owner");
         return Err(message(
             StatusCode::UNAUTHORIZED,
@@ -329,8 +411,18 @@ async fn finish_login(
     }
     let user = match backend.find_by_id(passkey.user_id).await {
         Ok(Some(user)) if !user.disabled => user,
-        Ok(_) => return Err(message(StatusCode::UNAUTHORIZED, "通行密钥无效或已被移除")),
-        Err(error) => return Err(internal(error)),
+        Ok(Some(user)) => {
+            record_passkey_failure(&backend, client_ip, &user.username, "account_disabled").await;
+            return Err(message(StatusCode::UNAUTHORIZED, "通行密钥无效或已被移除"));
+        }
+        Ok(None) => {
+            record_passkey_failure(&backend, client_ip, "", "unknown_credential").await;
+            return Err(message(StatusCode::UNAUTHORIZED, "通行密钥无效或已被移除"));
+        }
+        Err(error) => {
+            record_passkey_failure(&backend, client_ip, &passkey_owner, "error").await;
+            return Err(internal(error));
+        }
     };
     // 计数器只增不减（同步型通行密钥在多台设备间可能回退）；没往前走时记一笔，但照样放行
     if i64::from(assertion.sign_count) <= passkey.sign_count && passkey.sign_count > 0 {
@@ -346,10 +438,23 @@ async fn finish_login(
     {
         tracing::warn!(error = ?error, "failed to record passkey use");
     }
-    backend.record_login(user.id).await.map_err(internal)?;
+    if let Err(error) = backend.record_login(user.id).await {
+        record_passkey_failure(&backend, client_ip, &user.username, "error").await;
+        return Err(internal(error));
+    }
     if auth_session.login(&user).await.is_err() {
+        record_passkey_failure(&backend, client_ip, &user.username, "session_error").await;
         return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
+    backend
+        .audit_login(
+            client_ip,
+            &user.username,
+            super::auth::LOGIN_METHOD_PASSKEY,
+            super::auth::LOGIN_OUTCOME_SUCCESS,
+            "",
+        )
+        .await;
     info!("Successfully logged in as {} with a passkey", user.username);
     Ok(())
 }
@@ -1229,7 +1334,7 @@ mod tests {
             call(&app, None, "POST", "/v1/webauthn/login/options", None).await;
         assert_eq!(status, StatusCode::OK, "{options}");
 
-        // 下一次起进入 1 小时锁定：发挑战直接 429 + Retry-After，不会再写会话、发挑战
+        // 下一次起进入 1 小时锁定：发挑战直接 429，统一提示、不暴露剩余时长，不会再写会话、发挑战
         let request = Request::builder()
             .method("POST")
             .uri("/v1/webauthn/login/options")
@@ -1238,18 +1343,14 @@ mod tests {
             .unwrap();
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        let retry_after = response
-            .headers()
-            .get(header::RETRY_AFTER)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .parse::<u64>()
-            .unwrap();
         assert!(
-            (3500..=3600).contains(&retry_after),
-            "Retry-After 约为一小时：{retry_after}"
+            response.headers().get(header::RETRY_AFTER).is_none(),
+            "不暴露剩余锁定时长"
         );
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["message"], json!("登录尝试过于频繁，请稍后再试"));
 
         // 第 5 次尝试仍能用它的挑战完成登录（记账顶到上限的那次不算被拒），成功回清并解锁
         let session_cookie = session_cookie.expect("发挑战应下发会话 Cookie");
@@ -1410,7 +1511,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nginx_real_ip_is_used_and_password_lock_never_blocks_passkey_login() {
+    async fn nginx_real_ip_is_used_and_ip_spray_bans_ip_permanently() {
         let (_dir, app) = app().await;
         let admin = register_admin(&app).await;
         let authenticator = FakeAuthenticator::new(b"nginx-passkey");
@@ -1420,25 +1521,50 @@ mod tests {
         let attacker_client = "198.51.100.10";
         let victim_client = "198.51.100.20";
 
-        // 攻击者经同一台 Nginx 爆破密码：两个任意用户名各错 5 次，凑满激进策略的 IP 10 次/天锁
-        for username in ["alice", "bob"] {
-            for _ in 0..5 {
-                let (status, _, _) = call_from(
-                    &app,
-                    nginx_peer,
-                    Some(attacker_client),
-                    None,
-                    "POST",
-                    "/v1/users/login",
-                    Some(json!({ "username": username, "password": "wrong-pass" })),
-                )
-                .await;
-                assert_eq!(status, StatusCode::UNAUTHORIZED);
-            }
+        // 攻击者经同一台 Nginx 爆破密码：alice 错 5 次（单用户名锁），bob 错 4 次仍只是 401
+        for _ in 0..5 {
+            let (status, _, _) = call_from(
+                &app,
+                nginx_peer,
+                Some(attacker_client),
+                None,
+                "POST",
+                "/v1/users/login",
+                Some(json!({ "username": "alice", "password": "wrong-pass" })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        for _ in 0..4 {
+            let (status, _, _) = call_from(
+                &app,
+                nginx_peer,
+                Some(attacker_client),
+                None,
+                "POST",
+                "/v1/users/login",
+                Some(json!({ "username": "bob", "password": "wrong-pass" })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
 
-        // 攻击者自己的 IP 密码登录已被锁 24 小时（激进策略保留）
-        let (status, _, _) = call_from(
+        // 第 10 次跨用户名失败：不再锁 24 小时，直接永久拉黑该 IP；对外统一是 429 通用提示
+        let (status, _, body) = call_from(
+            &app,
+            nginx_peer,
+            Some(attacker_client),
+            None,
+            "POST",
+            "/v1/users/login",
+            Some(json!({ "username": "bob", "password": "wrong-pass" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body["message"], json!("登录尝试过于频繁，请稍后再试"));
+
+        // 之后该 IP 用正确密码也被黑名单拦下（同样 429 通用提示，不暴露已被封禁）
+        let (status, _, body) = call_from(
             &app,
             nginx_peer,
             Some(attacker_client),
@@ -1449,10 +1575,40 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body["message"], json!("登录尝试过于频繁，请稍后再试"));
 
-        // 同一 IP 的 Passkey 免密登录完全不受密码爆破锁定影响
+        // 被拉黑的 IP 连通行密钥登录入口也被拒绝（同样 429 通用提示）
+        let (status, _, body) = call_from(
+            &app,
+            nginx_peer,
+            Some(attacker_client),
+            None,
+            "POST",
+            "/v1/webauthn/login/options",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body["message"], json!("登录尝试过于频繁，请稍后再试"));
+
+        // 单个用户名被密码锁 5 次（未触发 IP 跨用户名 10 次上限）：该 IP 的通行密钥登录仍不受影响
+        let password_locked_client = "198.51.100.30";
+        for _ in 0..5 {
+            let (status, _, _) = call_from(
+                &app,
+                nginx_peer,
+                Some(password_locked_client),
+                None,
+                "POST",
+                "/v1/users/login",
+                Some(json!({ "username": "boss", "password": "wrong-pass" })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
         let (status, passkey_cookie) =
-            browser_passkey_login(&app, "127.0.0.1:50000", attacker_client, &authenticator).await;
+            browser_passkey_login(&app, "127.0.0.1:50000", password_locked_client, &authenticator)
+                .await;
         assert_eq!(status, StatusCode::OK);
         assert!(passkey_cookie.is_some());
 

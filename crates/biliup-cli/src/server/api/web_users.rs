@@ -9,7 +9,7 @@ use crate::server::infrastructure::users::{
     AuthSession, CreateUserError, PasskeySummary, UpdateUserError, UserChanges, UserSummary,
 };
 use axum::extract::{ConnectInfo, Path};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
@@ -45,16 +45,6 @@ pub fn unrestricted_me_router() -> Router<()> {
 
 fn message(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "message": message }))).into_response()
-}
-
-fn rate_limited(retry_after: std::time::Duration, text: &str) -> Response {
-    let secs = (retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0)).max(1);
-    (
-        StatusCode::TOO_MANY_REQUESTS,
-        [(header::RETRY_AFTER, secs.to_string())],
-        Json(json!({ "message": text })),
-    )
-        .into_response()
 }
 
 fn internal(error: impl std::fmt::Debug) -> Response {
@@ -171,8 +161,8 @@ async fn change_password(
         {
             Ok(Some(updated)) => updated,
             Ok(None) => return message(StatusCode::BAD_REQUEST, "当前密码不正确"),
-            Err(UpdateUserError::RateLimited { retry_after }) => {
-                return rate_limited(retry_after, "密码尝试次数过多，请稍后再试");
+            Err(UpdateUserError::RateLimited { .. }) => {
+                return super::auth::login_rate_limited_response();
             }
             Err(UpdateUserError::Invalid(reason)) => {
                 return message(StatusCode::BAD_REQUEST, reason);
@@ -183,6 +173,9 @@ async fn change_password(
             }
             Err(UpdateUserError::NotFound) => {
                 return message(StatusCode::BAD_REQUEST, "账号状态已变化，请刷新后重试");
+            }
+            Err(UpdateUserError::IpBanned) => {
+                return super::auth::login_rate_limited_response();
             }
             Err(error) => return internal(error),
         }
@@ -273,9 +266,8 @@ fn update_error(error: UpdateUserError) -> Response {
         UpdateUserError::ReauthenticationRequired => {
             message(StatusCode::FORBIDDEN, "请先用通行密钥验证身份")
         }
-        UpdateUserError::RateLimited { retry_after } => {
-            rate_limited(retry_after, "密码尝试次数过多，请稍后再试")
-        }
+        UpdateUserError::RateLimited { .. } => super::auth::login_rate_limited_response(),
+        UpdateUserError::IpBanned => super::auth::login_rate_limited_response(),
         error => internal(error),
     }
 }
@@ -735,7 +727,7 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         }
 
-        // 第 6 次即使填对旧密码也是 429 + Retry-After，不再谎报「当前密码不正确」
+        // 第 6 次即使填对旧密码也是 429，不再谎报「当前密码不正确」，也不暴露剩余锁定时长
         let (status, retry_after, body) = via_proxy(
             &app,
             "203.0.113.10",
@@ -744,7 +736,8 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-        assert!(retry_after.is_some(), "429 必须带 Retry-After");
+        assert!(retry_after.is_none(), "不暴露剩余锁定时长");
+        assert_eq!(body["message"], json!("登录尝试过于频繁，请稍后再试"));
 
         // 同一台反代后面的客户端 B 完全不受影响（不共享 127.0.0.1，也不共享旧的 0.0.0.0 桶）
         let (status, _, body) = via_proxy(
