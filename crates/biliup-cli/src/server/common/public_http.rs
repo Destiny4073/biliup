@@ -2,7 +2,7 @@
 //!
 //! 供 `live_image`、`room_metadata`、`services/streamers`、`vod/manager`、`api/clip_publish`
 //! 共用，确保所有公网抓取入口遵循同一套公网 IP 判定、DNS 固定解析与逐跳重定向校验规则。
-//! 进程配置了 HTTP(S) 代理环境变量时，`send_public_get` 走代理由代理解析目标域名，
+//! 进程配置了 HTTP(S) 代理环境变量时，`send_public_get_with_proxy` 走代理由代理解析目标域名，
 //! 本地只保留 URL 字面量校验与逐跳重定向校验。
 
 use axum::http::{HeaderValue, header};
@@ -457,16 +457,8 @@ where
     Err("上游重定向次数过多".to_string())
 }
 
-/// 使用默认公网 DNS 解析器发送防 SSRF 的公网 HTTP(S) GET 请求（最多 5 跳重定向）。
-pub(crate) async fn send_public_get(
-    raw: &str,
-    referer: &str,
-    timeout: Duration,
-) -> Result<reqwest::Response, String> {
-    send_public_get_with_proxy(raw, referer, timeout, None).await
-}
-
-/// 与 [`send_public_get`] 相同，但允许调用方为特定请求显式指定 HTTP(S) 代理。
+/// 发送防 SSRF 的公网 HTTP(S) GET 请求（最多 5 跳重定向），
+/// 并允许调用方为特定请求显式指定 HTTP(S) 代理。
 pub(crate) async fn send_public_get_with_proxy(
     raw: &str,
     referer: &str,
