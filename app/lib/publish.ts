@@ -117,8 +117,8 @@ export interface PublishBody {
 export const queueUrl = (sessionId: number | null) =>
   sessionId === null ? '/v1/publish-jobs' : `/v1/publish-jobs?session=${sessionId}`
 export const coverUrl = (clipId: number, nonce: number) => `${API_BASE}/v1/clips/${clipId}/cover?v=${nonce}`
-export const thumbUrl = (sessionId: number, t: number, w = 480) =>
-  `${API_BASE}/v1/sessions/${sessionId}/thumb?t=${Math.max(0, Math.round(t))}&w=${w}`
+export const thumbUrl = (sessionId: number, t: number, w = 480, cache = false) =>
+  `${API_BASE}/v1/sessions/${sessionId}/thumb?t=${Math.max(0, Math.round(t))}&w=${w}${cache ? '&cache=true' : ''}`
 export const archiveUrl = (bvid: string) => `https://www.bilibili.com/video/${bvid}`
 
 const active = (job: PublishJob) => job.state === 'queued' || job.state === 'running'

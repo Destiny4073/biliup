@@ -573,10 +573,14 @@ where
                 error!(%error, "更新处理后的录像路径失败，本段停止投稿");
                 continue;
             }
-            if crate::server::common::processing::masking::is_unmasked(&original)
-                && let Err(error) = tokio::fs::remove_file(&original).await
-            {
-                warn!(%error, file=?original, "已发布遮挡视频，但隔离原片清理失败");
+            if crate::server::common::processing::masking::is_unmasked(&original) {
+                if let Err(error) = tokio::fs::remove_file(&original).await {
+                    warn!(%error, file=?original, "已发布遮挡视频，但隔离原片清理失败");
+                } else if let Err(error) =
+                    crate::server::workbench::remove_sibling_thumbnail(&original).await
+                {
+                    warn!(%error, file=?original, "已发布遮挡视频，但隔离原片的缩略图清理失败");
+                }
             }
         } else if steps.iter().any(|s| matches!(s, HookStep::Remux { .. })) {
             let retained = crate::server::workbench::segment_path(&event.prev_file_path)

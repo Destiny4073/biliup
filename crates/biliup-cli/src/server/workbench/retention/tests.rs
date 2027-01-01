@@ -816,6 +816,8 @@ async fn mv_moves_the_index_and_updates_segment_paths() {
     let s = session(&pool, 1_000_000).await;
     let (a, a_path) = segment(&pool, dir.path(), s, "a.flv", 0, Some(1000), 10).await;
     let xml = a_path.with_extension("xml");
+    let thumbnail = dir.path().join("a.jpg");
+    std::fs::write(&thumbnail, b"thumb").unwrap();
     sqlx::query("UPDATE segments SET danmaku_path = ? WHERE id = ?")
         .bind(path_string(&xml))
         .bind(a)
@@ -844,6 +846,9 @@ async fn mv_moves_the_index_and_updates_segment_paths() {
     );
     assert_eq!(row.state, SegmentState::Finished);
     assert!(gone(&a_path) && !xml.exists());
+    assert!(!thumbnail.exists());
+    let moved_thumbnail = target.join("a.jpg");
+    assert_eq!(std::fs::read(&moved_thumbnail).unwrap(), b"thumb");
     assert_eq!(
         std::fs::read(index::index_path(&moved_video)).unwrap(),
         b"idx"
@@ -852,6 +857,55 @@ async fn mv_moves_the_index_and_updates_segment_paths() {
     // 搬走之后再 rm，按新路径找到分段
     remove(&retention(&pool, 0), &[&moved_video]).await.unwrap();
     assert_eq!(state(&pool, a).await, "deleted");
+    assert!(!moved_thumbnail.exists());
+}
+
+#[tokio::test]
+async fn removing_segments_also_removes_cached_thumbnails() {
+    let (dir, pool) = setup().await;
+    let s = session(&pool, 1_000_000).await;
+    let (a, a_path) = segment(&pool, dir.path(), s, "a.flv", 0, Some(1000), 10).await;
+    let (b, b_path) = segment(&pool, dir.path(), s, "b.flv", 1000, Some(2000), 10).await;
+    let a_thumb = dir.path().join("a.jpg");
+    let b_thumb = dir.path().join("b.jpg");
+    std::fs::write(&a_thumb, b"thumb-a").unwrap();
+    std::fs::write(&b_thumb, b"thumb-b").unwrap();
+
+    // 立即删除
+    remove(&retention(&pool, 0), &[&a_path]).await.unwrap();
+    assert_eq!(state(&pool, a).await, "deleted");
+    assert!(!a_path.exists() && !a_thumb.exists());
+
+    // 推迟删除后由清理任务删除
+    remove(&retention(&pool, HOUR), &[&b_path]).await.unwrap();
+    assert_eq!(state(&pool, b).await, "pending_delete");
+    assert!(b_path.exists() && b_thumb.exists());
+    assert_eq!(sweep_pending(&pool, now_ms() + 2 * HOUR).await.unwrap(), 1);
+    assert_eq!(state(&pool, b).await, "deleted");
+    assert!(!b_path.exists() && !b_thumb.exists());
+}
+
+#[tokio::test]
+async fn low_disk_eviction_also_removes_cached_thumbnails() {
+    let (dir, pool) = setup().await;
+    let s = session(&pool, 1_000_000).await;
+    let (_id, path) = segment(&pool, dir.path(), s, "evict.flv", 0, Some(1000), 10).await;
+    let thumbnail = dir.path().join("evict.jpg");
+    std::fs::write(&thumbnail, b"thumb").unwrap();
+
+    let deleted = enforce_free_space(&pool, u64::MAX, now_ms(), |_| Ok(0))
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    assert!(!path.exists() && !thumbnail.exists());
+}
+
+#[test]
+fn cached_thumbnail_path_follows_recording_name_without_doubling_extension() {
+    let path = crate::server::workbench::sibling_thumbnail_path;
+    assert_eq!(path(Path::new("rec/1.flv")), PathBuf::from("rec/1.jpg"));
+    assert_eq!(path(Path::new("rec/1.flv.part")), PathBuf::from("rec/1.jpg"));
+    assert_eq!(path(Path::new("rec/1.ts.unmasked")), PathBuf::from("rec/1.jpg"));
 }
 
 /// 外部 ffmpeg / streamlink 的分段路径带 `./`，库里存的是规范化后的写法；后处理按 `./` 路径

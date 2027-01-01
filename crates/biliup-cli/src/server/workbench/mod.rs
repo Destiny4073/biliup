@@ -78,6 +78,72 @@ pub(crate) fn sibling_danmaku_path(video: &Path) -> PathBuf {
     }
 }
 
+/// 媒体库缩略图的固定位置：录像同目录、去掉录像扩展名后加 `.jpg`（`1.flv` / `1.flv.part` → `1.jpg`）。
+pub(crate) fn sibling_thumbnail_path(video: &Path) -> PathBuf {
+    let extension = video
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    let base = if matches!(extension.as_deref(), Some("part" | "unmasked")) {
+        video.with_extension("")
+    } else {
+        video.to_path_buf()
+    };
+    base.with_extension("jpg")
+}
+
+/// 只有录像文件才对应旁边的缓存缩略图；弹幕 `.xml` 等旁路文件不参与。
+fn is_video_recording(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_suffix(".part").unwrap_or(&name);
+    let name = name.strip_suffix(".unmasked").unwrap_or(name);
+    matches!(
+        name.rsplit_once('.').map(|(_, extension)| extension),
+        Some("flv" | "ts" | "mp4" | "m4s" | "m4v" | "mkv" | "webm" | "3gp" | "mov")
+    )
+}
+
+/// 删掉录像旁边的缓存缩略图；本来就不存在不算错。
+pub(crate) async fn remove_sibling_thumbnail(video: &Path) -> io::Result<()> {
+    if !is_video_recording(video) {
+        return Ok(());
+    }
+    let thumbnail = sibling_thumbnail_path(video);
+    match tokio::fs::remove_file(&thumbnail).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// 后处理 `mv` 后把录像的缓存缩略图一并搬走（同盘 rename，跨盘复制后删旧图）。
+pub(crate) async fn move_sibling_thumbnail(from: &Path, to: &Path) {
+    if !is_video_recording(from) || !is_video_recording(to) {
+        return;
+    }
+    let from_thumb = sibling_thumbnail_path(from);
+    let to_thumb = sibling_thumbnail_path(to);
+    if from_thumb == to_thumb || tokio::fs::metadata(&from_thumb).await.is_err() {
+        return;
+    }
+    if let Err(error) = tokio::fs::rename(&from_thumb, &to_thumb).await {
+        match tokio::fs::copy(&from_thumb, &to_thumb).await {
+            Ok(_) => {
+                let _ = tokio::fs::remove_file(&from_thumb).await;
+            }
+            Err(_) => warn!(
+                from = %from_thumb.display(),
+                to = %to_thumb.display(),
+                %error,
+                "录像已移动，但缩略图没能跟着搬"
+            ),
+        }
+    }
+}
+
 pub(crate) async fn preview_danmaku_path(segment: &SegmentRow) -> Option<PathBuf> {
     if segment.state == SegmentState::Deleted {
         return None;

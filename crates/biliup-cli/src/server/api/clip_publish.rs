@@ -517,6 +517,10 @@ pub struct ThumbQuery {
     pub t: i64,
     #[serde(default)]
     pub w: Option<u32>,
+    /// 媒体库封面请求：命中时直接读录像旁边的 `<录像名>.jpg` 缓存并写回。
+    /// 默认不缓存，避免发布页选封面等任意时间点请求把缩略图缓存覆盖成别的帧。
+    #[serde(default)]
+    pub cache: bool,
 }
 
 fn jpeg(bytes: Vec<u8>) -> Response {
@@ -549,7 +553,12 @@ pub async fn get_session_thumb(
         Ok(None) => return (StatusCode::NOT_FOUND, "场次不存在").into_response(),
         Err(e) => return internal(e),
     }
-    match thumb::frame(&pool, id, query.t, query.w.unwrap_or(480)).await {
+    let result = if query.cache {
+        thumb::cached_frame(&pool, id, query.t, query.w.unwrap_or(480)).await
+    } else {
+        thumb::frame(&pool, id, query.t, query.w.unwrap_or(480)).await
+    };
+    match result {
         Ok(bytes) => jpeg(bytes),
         Err(e) => thumb_error(e),
     }

@@ -102,6 +102,7 @@ async fn remove_processed_sources(pool: &ConnectionPool, output: &Path) -> io::R
             Err(error) => return Err(error),
         }
         remove_index(Path::new(&source));
+        crate::server::workbench::remove_sibling_thumbnail(Path::new(&source)).await?;
     }
     sqlx::query("DELETE FROM processed_video_sources WHERE output_path = ?")
         .bind(&output)
@@ -345,11 +346,14 @@ async fn set_state(pool: &ConnectionPool, id: i64, state: &str) -> sqlx::Result<
     Ok(())
 }
 
-/// 删视频（或弹幕）文件并删掉它的关键帧索引缓存。
+/// 删视频（或弹幕）文件并删掉它的关键帧索引缓存与旁边的媒体库缩略图。
 async fn delete_video(path: &Path) -> io::Result<()> {
     info!("删除 - Removing: {}", path.display());
     tokio::fs::remove_file(path).await?;
     remove_index(path);
+    if let Err(error) = crate::server::workbench::remove_sibling_thumbnail(path).await {
+        warn!(path = %path.display(), %error, "录像已删除，但清理旁边的缩略图失败");
+    }
     Ok(())
 }
 
@@ -364,6 +368,7 @@ fn remove_index(video: &Path) {
 /// 后处理 `mv` 把 `from` 搬到了 `to`：关键帧索引换成新路径对应的缓存（搬不过去就删掉，用到时重建）；
 /// 给了数据库时，分段的 `path` / `index_path`，或记着这个弹幕文件的分段的 `danmaku_path` 跟着改。
 pub async fn moved(pool: Option<&ConnectionPool>, from: &Path, to: &Path) {
+    crate::server::workbench::move_sibling_thumbnail(from, to).await;
     // 后处理只在录制任务结束后执行，这时不该还有索引任务在写；万一有，不去抢它的缓存
     let index_moved = !index::live::is_live(from)
         && match index::rename(from, to) {
@@ -542,6 +547,7 @@ async fn delete_segment_files(pool: &ConnectionPool, segment: &Doomed) -> io::Re
     if let Some(danmaku) = &segment.danmaku_path {
         let _ = std::fs::remove_file(danmaku);
     }
+    crate::server::workbench::remove_sibling_thumbnail(video).await?;
     Ok(())
 }
 
@@ -681,6 +687,7 @@ where
             continue;
         }
         if std::fs::metadata(video).is_err() {
+            let _ = crate::server::workbench::remove_sibling_thumbnail(video).await;
             set_state(pool, candidate.id, "missing").await?;
             continue;
         }

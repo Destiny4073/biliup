@@ -22,7 +22,7 @@ function clock(ms: number) {
 /** Only ask the frame service for visible covers. Use a stable timestamp even as a live session grows. */
 function Artwork({ record, backdrop = false }: { record: SessionSummary; backdrop?: boolean }) {
   const { ref, active } = useVisibleElement<HTMLSpanElement>()
-  const url = record.poster_ms == null ? undefined : thumbUrl(record.id, record.poster_ms, backdrop ? 1280 : 480)
+  const url = record.poster_ms == null ? undefined : thumbUrl(record.id, record.poster_ms, backdrop ? 1280 : 480, true)
   // Share the editor's bounded, two-request preview queue and blob cache between hero and tiles.
   const poster = usePoster(url, active).value?.src
   const [broken, setBroken] = useState<string>()
@@ -38,7 +38,7 @@ function Artwork({ record, backdrop = false }: { record: SessionSummary; backdro
 /** Unavailable segments keep their sequence number without issuing a frame request. */
 export function SegmentPoster({ sessionId, at, index }: { sessionId: number; at?: number; index: number }) {
   const { ref, active } = useVisibleElement<HTMLSpanElement>()
-  const src = usePoster(at == null ? undefined : thumbUrl(sessionId, at, 240), active).value?.src
+  const src = usePoster(at == null ? undefined : thumbUrl(sessionId, at, 240, true), active).value?.src
   const [broken, setBroken] = useState<string>()
   return <span ref={ref} className={s.segmentPoster} aria-hidden="true">
     <Clapperboard size={18}/>

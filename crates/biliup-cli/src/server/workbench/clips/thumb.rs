@@ -3,11 +3,13 @@
 //! 按快速剪的规则取出覆盖 `t` 的那个关键帧区间，经管道喂给 ffmpeg，解码到 `t` 再输出一帧
 //! （`-ss` 放在输入之后，逐帧精确）。要用 ffmpeg；没有 ffmpeg 时只能用直播间封面或上传图片。
 
+use super::super::{SingleFlight, sibling_thumbnail_path};
 use super::export::{ffmpeg_message, legacy_hevc_flv};
 use super::plan::{self, PlanError};
 use super::remux;
 use crate::server::infrastructure::connection_pool::ConnectionPool;
 use crate::server::workbench::index::Container;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -26,6 +28,8 @@ pub const MAX_WIDTH: u32 = 1920;
 pub const MAX_JPEG_BYTES: usize = 5 * 1024 * 1024;
 
 static PERMITS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(SLOTS));
+/// 同一录像的缩略图请求串行化，避免并发未命中时重复起 FFmpeg / 读到写了一半的缓存。
+static CACHE_LOCKS: LazyLock<SingleFlight<PathBuf>> = LazyLock::new(SingleFlight::new);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ThumbError {
@@ -71,17 +75,51 @@ pub async fn frame_with_quality(
     width: u32,
     quality: u32,
 ) -> Result<Vec<u8>, ThumbError> {
-    let status = crate::tools::ffmpeg_status().await;
-    if !status.available {
-        return Err(ThumbError::NoFfmpeg(format!(
-            "取帧要用 FFmpeg，但{}；可以改用直播间封面或上传图片",
-            status.error.unwrap_or_else(|| "找不到 FFmpeg".into())
-        )));
+    let (plan, at) = resolve_frame(pool, session_id, t_ms).await?;
+    render_frame(&plan, at, width, quality).await
+}
+
+/// 媒体库缩略图：和录像同目录、同名的 `.jpg` 旁边缓存；命中直接读盘，未命中才取帧并写回。
+/// 缓存文件名由录像路径决定（如 `1.flv` / `1.flv.part` → `1.jpg`），同一录像的任意时间点/宽度共用一张。
+pub async fn cached_frame(
+    pool: &ConnectionPool,
+    session_id: i64,
+    t_ms: i64,
+    width: u32,
+) -> Result<Vec<u8>, ThumbError> {
+    // 与录像自动删除互斥：生成/写缓存期间不被清理任务删掉视频，避免删完后又写出一张孤立缩略图
+    let _lifecycle = crate::server::workbench::retention::MEDIA_LIFECYCLE.read().await;
+    let (plan, at) = resolve_frame(pool, session_id, t_ms).await?;
+    let Some(piece) = plan.pieces.first() else {
+        return Err(ThumbError::Unavailable(
+            "这个时间点没有录像画面，换个时间点再取".into(),
+        ));
+    };
+    let path = super::super::segment_path(&sibling_thumbnail_path(&piece.path));
+    let lock = CACHE_LOCKS.lock_for(path.clone());
+    let _guard = lock.lock().await;
+    if let Ok(bytes) = tokio::fs::read(&path).await {
+        if valid_jpeg(&bytes) {
+            return Ok(bytes);
+        }
+        let _ = tokio::fs::remove_file(&path).await;
     }
-    let _permit = PERMITS
-        .acquire()
-        .await
-        .map_err(|e| ThumbError::Failed(e.to_string()))?;
+    let jpeg = render_frame(&plan, at, width, 3).await?;
+    if let Err(error) = write_cache(&path, &jpeg).await {
+        tracing::warn!(path = %path.display(), %error, "写入媒体库缩略图缓存失败");
+    }
+    Ok(jpeg)
+}
+
+fn valid_jpeg(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xff, 0xd8]) && bytes.len() <= MAX_JPEG_BYTES
+}
+
+async fn resolve_frame(
+    pool: &ConnectionPool,
+    session_id: i64,
+    t_ms: i64,
+) -> Result<(super::plan::Plan, i64), ThumbError> {
     let t_ms = t_ms.max(0);
     let mut waited = false;
     let plan = plan::resolve(pool, session_id, t_ms, t_ms + 1, WAIT, || waited = true)
@@ -95,6 +133,26 @@ pub async fn frame_with_quality(
             PlanError::Db(e) => ThumbError::Failed(format!("读数据库出错：{e}")),
         })?;
     let at = plan.output_ms(t_ms);
+    Ok((plan, at))
+}
+
+async fn render_frame(
+    plan: &super::plan::Plan,
+    at: i64,
+    width: u32,
+    quality: u32,
+) -> Result<Vec<u8>, ThumbError> {
+    let status = crate::tools::ffmpeg_status().await;
+    if !status.available {
+        return Err(ThumbError::NoFfmpeg(format!(
+            "取帧要用 FFmpeg，但{}；可以改用直播间封面或上传图片",
+            status.error.unwrap_or_else(|| "找不到 FFmpeg".into())
+        )));
+    }
+    let _permit = PERMITS
+        .acquire()
+        .await
+        .map_err(|e| ThumbError::Failed(e.to_string()))?;
     let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
     let mut child = crate::tools::ffmpeg_command()
         .args(["-hide_banner", "-loglevel", "error", "-nostats"])
@@ -116,7 +174,7 @@ pub async fn frame_with_quality(
     let feed = async {
         let mut ignore = |_: u64| {};
         // ffmpeg 取到一帧就退出，之后写管道会断，不算错
-        let _ = remux::to_pipe(&plan, &mut stdin, &mut ignore).await;
+        let _ = remux::to_pipe(plan, &mut stdin, &mut ignore).await;
         drop(stdin);
     };
     let read = async {
@@ -156,4 +214,17 @@ pub async fn frame_with_quality(
     Err(ThumbError::Failed(
         ffmpeg_message(&stderr, status).replace("转码", "取帧"),
     ))
+}
+
+/// 先写同目录临时文件再改名，避免并发读到半张图（调用方已持同一缓存锁）。
+async fn write_cache(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("thumb.jpg");
+    let temp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    tokio::fs::write(&temp, bytes).await?;
+    if let Err(error) = tokio::fs::rename(&temp, path).await {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(error);
+    }
+    Ok(())
 }

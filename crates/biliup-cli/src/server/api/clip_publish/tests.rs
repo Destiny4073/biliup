@@ -1417,6 +1417,8 @@ async fn frames_are_grabbed_from_real_recordings() {
     .unwrap();
 
     let viewer = login(&f.app, "ro", "viewer-password").await;
+    let cached = path.with_extension("jpg");
+    // 不带 cache=true 的任意时间点取帧（发布页选封面用）不落缓存
     let response = send(
         &f.app,
         Some(&viewer),
@@ -1426,9 +1428,34 @@ async fn frames_are_grabbed_from_real_recordings() {
     )
     .await;
     assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
+    assert!(body_of(response, StatusCode::OK).await.starts_with(&[0xff, 0xd8, 0xff]));
+    assert!(!cached.exists(), "普通取帧不应写入缩略图缓存");
+
+    let response = send(
+        &f.app,
+        Some(&viewer),
+        "GET",
+        &format!("/v1/sessions/{session}/thumb?t=1500&w=320&cache=true"),
+        None,
+    )
+    .await;
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
     let jpeg = body_of(response, StatusCode::OK).await;
     assert!(jpeg.starts_with(&[0xff, 0xd8, 0xff]));
     assert!(jpeg.len() > 1000);
+    assert_eq!(std::fs::read(&cached).unwrap(), jpeg, "缩略图应缓存到录像同目录同名 .jpg");
+
+    // 同一录像第二次请求直接命中磁盘缓存（不同时间点/宽度也复用同一张）
+    let response = send(
+        &f.app,
+        Some(&viewer),
+        "GET",
+        &format!("/v1/sessions/{session}/thumb?t=2200&w=240&cache=true"),
+        None,
+    )
+    .await;
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(body_of(response, StatusCode::OK).await, jpeg);
 
     let response = send(
         &f.app,

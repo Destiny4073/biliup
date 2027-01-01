@@ -681,6 +681,9 @@ impl HookStep {
                 .change_context(AppError::Unknown)?;
             // 切片工作台的关键帧索引缓存随视频一起删
             crate::server::workbench::index::remove(video_path);
+            if let Err(error) = crate::server::workbench::remove_sibling_thumbnail(video_path).await {
+                tracing::warn!(path = %video_path.display(), %error, "录像已删除，但清理旁边的缩略图失败");
+            }
         }
         Ok(())
     }
