@@ -1,7 +1,7 @@
 'use client'
 
-import React, {useState, useRef, useSyncExternalStore} from 'react';
-import {Form, Checkbox, Button, Toast, Banner, Spin} from '@douyinfe/semi-ui';
+import React, {useEffect, useState, useRef, useSyncExternalStore} from 'react';
+import {Form, Button, Toast, Banner, Spin} from '@douyinfe/semi-ui';
 import styles from './index.module.scss';
 import {apiFetch} from "../../lib/api-streamer";
 import {resolveLoginDestination} from "../../lib/login-redirect";
@@ -29,15 +29,49 @@ const fetcher = async (url) => {
     };
 };
 
+/** 登录成功或已登录时要去的地方：校验过的 `next`（不能指回登录页本身，含带斜杠写法），否则回首页。 */
+const destinationAfterLogin = () => {
+    const nextPath = new URLSearchParams(window.location.search).get('next');
+    if (nextPath) {
+        const destination = resolveLoginDestination(nextPath, window.location.origin);
+        if (destination) {
+            const path = new URL(destination).pathname.replace(/\/+$/, '') || '/';
+            if (path !== '/login') {
+                return destination;
+            }
+        }
+    }
+    return '/';
+};
+
 const Component = () => {
     const [username, setUsername] = useState('biliup');
     const [password, setPassword] = useState('');
     const [setupToken, setSetupToken] = useState('');
     const [forceSetupToken, setForceSetupToken] = useState(false);
-    const [remember, setRemember] = useState(false);
+    const [sessionChecked, setSessionChecked] = useState(false);
     const [loading, setLoading] = useState(false);
     const [passkeyLoading, setPasskeyLoading] = useState(false);
     const formApi = useRef(null);
+
+    // 已经登录（会话没过期）时不必再停在表单上：直接跳到 next 或首页。
+    // 用裸 fetch 判断，不能走 handleResponse——它遇到 401 会再次跳回 /login。
+    useEffect(() => {
+        let cancelled = false;
+        apiFetch('/v1/me')
+            .then((res) => {
+                if (cancelled) return;
+                if (res.ok) {
+                    window.location.replace(destinationAfterLogin());
+                    return;
+                }
+                setSessionChecked(true);
+            })
+            .catch(() => {
+                if (!cancelled) setSessionChecked(true);
+            });
+        return () => { cancelled = true; };
+    }, []);
 
     // 通行密钥需要安全上下文（HTTPS 或 localhost）。构建时没有 window：服务端快照恒为 false，
     // 水合后再取客户端的值，静态 HTML 与首帧保持一致
@@ -87,7 +121,6 @@ const Component = () => {
                 : {
                     username: username.trim(),
                     password,
-                    ...(remember && { remember }),
                 };
             const response = await apiFetch(endpoint, {
                 method: 'POST',
@@ -99,16 +132,7 @@ const Component = () => {
 
             if (response.ok) {
                 Toast.success(isRegisterMode ? '注册成功' : '登录成功');
-                const urlParams = new URLSearchParams(window.location.search);
-                const nextPath = urlParams.get('next');
-                if (nextPath) {
-                    const destination = resolveLoginDestination(nextPath, window.location.origin);
-                    if (destination) {
-                        window.location.assign(destination);
-                        return;
-                    }
-                }
-                window.location.assign('/');
+                window.location.replace(destinationAfterLogin());
             } else {
                 if (isRegisterMode && response.status === 403) {
                     setForceSetupToken(true);
@@ -149,16 +173,7 @@ const Component = () => {
 
             if (response.ok) {
                 Toast.success('登录成功');
-                const urlParams = new URLSearchParams(window.location.search);
-                const nextPath = urlParams.get('next');
-                if (nextPath) {
-                    const destination = resolveLoginDestination(nextPath, window.location.origin);
-                    if (destination) {
-                        window.location.assign(destination);
-                        return;
-                    }
-                }
-                window.location.assign('/');
+                window.location.replace(destinationAfterLogin());
             } else {
                 const result = await response.json().catch(() => ({}));
                 Toast.error(result.message || '通行密钥登录失败');
@@ -172,8 +187,8 @@ const Component = () => {
         }
     };
 
-    // 加载中状态
-    if (isLoading) {
+    // 加载中状态（包含正在确认是否已登录）
+    if (isLoading || !sessionChecked) {
         return (
             <div className={styles.frame}>
                 <div className={styles.main}>
@@ -280,16 +295,6 @@ const Component = () => {
                                 />
                             )}
                         </Form>
-                        {!isRegisterMode && (
-                            <Checkbox
-                                type="default"
-                                className={styles.checkbox}
-                                checked={remember}
-                                onChange={(e) => setRemember(e.target.checked)}
-                            >
-                                记住我
-                            </Checkbox>
-                        )}
                         <Button
                             theme="solid"
                             block
