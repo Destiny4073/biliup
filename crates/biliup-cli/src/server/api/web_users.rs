@@ -5,15 +5,16 @@ use crate::server::fleet::FleetCapability;
 use crate::server::infrastructure::permissions::Role;
 use crate::server::infrastructure::policy::Subject;
 use crate::server::infrastructure::users::{
-    AuthSession, CreateUserError, UpdateUserError, UserChanges, UserSummary,
+    AuthSession, CreateUserError, PasskeySummary, UpdateUserError, UserChanges, UserSummary,
 };
-use axum::extract::Path;
-use axum::http::StatusCode;
+use axum::extract::{ConnectInfo, Path};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::json;
+use std::net::SocketAddr;
 
 /// 用户管理（`user.manage`，挂在访问控制层之内）。
 pub fn admin_router() -> Router<()> {
@@ -22,6 +23,10 @@ pub fn admin_router() -> Router<()> {
         .route("/v1/web-users/roles", get(list_roles))
         .route("/v1/web-users/{id}", put(update_user).delete(delete_user))
         .route("/v1/web-users/{id}/logout-all", post(logout_all))
+        .route(
+            "/v1/web-users/{id}/passkey",
+            axum::routing::delete(delete_user_passkey),
+        )
 }
 
 /// `--auth` 开启时：只要求登录，不看权限点。
@@ -40,6 +45,16 @@ fn message(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "message": message }))).into_response()
 }
 
+fn rate_limited(retry_after: std::time::Duration, text: &str) -> Response {
+    let secs = (retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0)).max(1);
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(header::RETRY_AFTER, secs.to_string())],
+        Json(json!({ "message": text })),
+    )
+        .into_response()
+}
+
 fn internal(error: impl std::fmt::Debug) -> Response {
     tracing::error!(error = ?error, "Web user management failed");
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -49,10 +64,12 @@ fn internal(error: impl std::fmt::Debug) -> Response {
 /// `fleet_controller`：本进程提供控制面能力，前端据此显示任务平台里的节点管理。
 /// `fleet_node`：只有被控制面托管的节点才有，前端据此把托管的主播与模板显示为只读。
 /// `fleet_revoked`：被控制面移除过、原受管主播还暂停着等确认时才有，前端据此提示并给恢复入口。
+/// `credentials`：登录后的账号状态（有没有密码、有没有通行密钥），零鉴权模式下为 `None`。
 async fn me_body(
     username: Option<&str>,
     subject: Subject,
     fleet: Option<FleetCapability>,
+    credentials: Option<(bool, Option<PasskeySummary>)>,
 ) -> Response {
     let fleet = fleet.unwrap_or_default();
     let Ok(fleet_mode) = fleet.rooms_managed().await else {
@@ -67,6 +84,10 @@ async fn me_body(
         "auth_enabled": subject.auth_enabled,
         "fleet_controller": fleet.controller,
     });
+    if let Some((has_password, passkey)) = credentials {
+        body["has_password"] = json!(has_password);
+        body["passkey"] = json!(passkey);
+    }
     if let Some(node) = fleet.managed_view() {
         body["fleet_node"] = node;
     }
@@ -77,17 +98,20 @@ async fn me_body(
 }
 
 async fn me(auth_session: AuthSession, fleet: Option<Extension<FleetCapability>>) -> Response {
-    match auth_session.user {
-        Some(user) => {
-            me_body(
-                Some(&user.username),
-                Subject::user(user.id, user.role),
-                fleet.map(|Extension(fleet)| fleet),
-            )
-            .await
-        }
-        None => StatusCode::UNAUTHORIZED.into_response(),
-    }
+    let Some(user) = auth_session.user.clone() else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let passkey = match auth_session.backend.passkey(user.id).await {
+        Ok(passkey) => passkey.as_ref().map(PasskeySummary::from),
+        Err(error) => return internal(error),
+    };
+    me_body(
+        Some(&user.username),
+        Subject::user(user.id, user.role),
+        fleet.map(|Extension(fleet)| fleet),
+        Some((user.has_password(), passkey)),
+    )
+    .await
 }
 
 async fn unrestricted_me(fleet: Option<Extension<FleetCapability>>) -> Response {
@@ -95,33 +119,75 @@ async fn unrestricted_me(fleet: Option<Extension<FleetCapability>>) -> Response 
         None,
         Subject::unrestricted(),
         fleet.map(|Extension(fleet)| fleet),
+        None,
     )
     .await
 }
 
+/// 改自己的密码。没有密码（只用通行密钥登录）的账号不核对旧密码，但要求当前会话刚用
+/// 通行密钥重新验证过身份（`POST /v1/me/reauth`）：会话被盗不能借此设一个自己的密码。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ChangePassword {
+    #[serde(default)]
     old_password: String,
     new_password: String,
 }
 
 async fn change_password(
     mut auth_session: AuthSession,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(body): Json<ChangePassword>,
 ) -> Response {
     let Some(user) = auth_session.user.clone() else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let updated = match auth_session
-        .backend
-        .change_own_password(user.id, body.old_password, body.new_password)
-        .await
-    {
-        Ok(Some(updated)) => updated,
-        Ok(None) => return message(StatusCode::BAD_REQUEST, "当前密码不正确"),
-        Err(UpdateUserError::Invalid(reason)) => return message(StatusCode::BAD_REQUEST, reason),
-        Err(error) => return internal(error),
+    let client_ip = super::auth::real_client_ip(peer, &headers);
+    let session_id = auth_session
+        .session
+        .id()
+        .map(|id| id.to_string())
+        .unwrap_or_default();
+    let updated = if user.has_password() {
+        match auth_session
+            .backend
+            .change_own_password(user.id, body.old_password, body.new_password, client_ip)
+            .await
+        {
+            Ok(Some(updated)) => updated,
+            Ok(None) => return message(StatusCode::BAD_REQUEST, "当前密码不正确"),
+            Err(UpdateUserError::RateLimited { retry_after }) => {
+                return rate_limited(retry_after, "密码尝试次数过多，请稍后再试");
+            }
+            Err(UpdateUserError::Invalid(reason)) => {
+                return message(StatusCode::BAD_REQUEST, reason);
+            }
+            // 期间密码被删（切到无密码路径）或账号已变化：按状态变化提示，不报 500
+            Err(UpdateUserError::ReauthenticationRequired) => {
+                return message(StatusCode::FORBIDDEN, "请先用通行密钥验证身份");
+            }
+            Err(UpdateUserError::NotFound) => {
+                return message(StatusCode::BAD_REQUEST, "账号状态已变化，请刷新后重试");
+            }
+            Err(error) => return internal(error),
+        }
+    } else {
+        match auth_session
+            .backend
+            .set_own_password(&user, &session_id, body.new_password)
+            .await
+        {
+            Ok(Some(updated)) => updated,
+            Ok(None) => return message(StatusCode::BAD_REQUEST, "账号状态已变化，请刷新后重试"),
+            Err(UpdateUserError::Invalid(reason)) => {
+                return message(StatusCode::BAD_REQUEST, reason);
+            }
+            Err(UpdateUserError::ReauthenticationRequired) => {
+                return message(StatusCode::FORBIDDEN, "请先用通行密钥验证身份");
+            }
+            Err(error) => return internal(error),
+        }
     };
     // 会话版本已递增，其它设备全部下线；当前这个浏览器用新的校验值重新登录，不必再输一遍密码。
     if auth_session.login(&updated).await.is_err() {
@@ -148,8 +214,8 @@ async fn list_roles() -> Response {
 }
 
 async fn list_users(auth_session: AuthSession) -> Response {
-    match auth_session.backend.list_users().await {
-        Ok(users) => Json(users.iter().map(UserSummary::from).collect::<Vec<_>>()).into_response(),
+    match auth_session.backend.list_user_summaries().await {
+        Ok(users) => Json(users).into_response(),
         Err(error) => internal(error),
     }
 }
@@ -182,7 +248,29 @@ fn update_error(error: UpdateUserError) -> Response {
         UpdateUserError::LastAdmin => {
             message(StatusCode::CONFLICT, "至少要保留一个启用中的超级管理员")
         }
+        UpdateUserError::NoPasskey => message(StatusCode::NOT_FOUND, "该账号没有通行密钥"),
+        UpdateUserError::PasskeyExists => {
+            message(StatusCode::CONFLICT, "该账号已有通行密钥，请先删除再添加")
+        }
+        UpdateUserError::LastLoginMethod => message(
+            StatusCode::CONFLICT,
+            "没有密码的账号不能删除通行密钥，请先重置密码",
+        ),
+        UpdateUserError::ReauthenticationRequired => {
+            message(StatusCode::FORBIDDEN, "请先用通行密钥验证身份")
+        }
+        UpdateUserError::RateLimited { retry_after } => {
+            rate_limited(retry_after, "密码尝试次数过多，请稍后再试")
+        }
         error => internal(error),
+    }
+}
+
+/// 删除某个用户的通行密钥。没有密码的账号不能删：删了就没有任何登录方式了。
+async fn delete_user_passkey(auth_session: AuthSession, Path(id): Path<i64>) -> Response {
+    match auth_session.backend.delete_passkey(id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => update_error(error),
     }
 }
 
@@ -533,6 +621,126 @@ mod tests {
         let (status, _, _) = call(&app, Some(&second), "GET", "/v1/me", None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "其它会话下线");
         login(&app, "biliup", "new-password").await;
+    }
+
+    /// 反代下改密限流按 `X-Forwarded-For` 真实 IP 分开算：触发限流返回 429，不串到别的用户或全局限流桶。
+    #[tokio::test]
+    async fn change_password_rate_limit_uses_real_ip_and_returns_429() {
+        use axum::extract::ConnectInfo;
+        use std::net::SocketAddr;
+
+        async fn via_proxy(
+            app: &Router,
+            xff: &str,
+            cookie: &str,
+            body: Value,
+        ) -> (StatusCode, Option<axum::http::HeaderValue>, Value) {
+            let mut req = Request::builder()
+                .method("PUT")
+                .uri("/v1/me/password")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, "http://localhost:19159")
+                .header(header::COOKIE, cookie)
+                .header("x-forwarded-for", xff)
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(
+                "127.0.0.1:40000".parse::<SocketAddr>().unwrap(),
+            ));
+            let response = app.clone().oneshot(req).await.unwrap();
+            let status = response.status();
+            let retry_after = response.headers().get(header::RETRY_AFTER).cloned();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (
+                status,
+                retry_after,
+                serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            )
+        }
+
+        let (_dir, app) = app().await;
+        let (status, _, _) = call(
+            &app,
+            None,
+            "POST",
+            "/v1/users/register",
+            Some(json!({ "username": "boss", "password": "admin-password" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // 两个客户端各自通过自己的登录接口拿会话（登录不走改密限流桶）
+        async fn login_from(app: &Router, xff: &str) -> String {
+            use axum::extract::ConnectInfo;
+            use std::net::SocketAddr;
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/v1/users/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", xff)
+                .body(Body::from(
+                    json!({ "username": "boss", "password": "admin-password" }).to_string(),
+                ))
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(
+                "127.0.0.1:40001".parse::<SocketAddr>().unwrap(),
+            ));
+            let response = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            response
+                .headers()
+                .get(header::SET_COOKIE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_string()
+        }
+
+        let client_a = login_from(&app, "203.0.113.10").await;
+        let client_b = login_from(&app, "203.0.113.11").await;
+
+        // 客户端 A 错 5 次旧密码；期间穿插伪造最左 IP 的 XFF，仍按最右不可信的真实 IP 203.0.113.10 记账
+        for i in 0..5 {
+            let xff = if i % 2 == 0 {
+                "203.0.113.10"
+            } else {
+                "198.51.100.200, 203.0.113.10"
+            };
+            let (status, _, body) = via_proxy(
+                &app,
+                xff,
+                &client_a,
+                json!({ "old_password": "wrong-old", "new_password": "new-password-1" }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        }
+
+        // 第 6 次即使填对旧密码也是 429 + Retry-After，不再谎报「当前密码不正确」
+        let (status, retry_after, body) = via_proxy(
+            &app,
+            "203.0.113.10",
+            &client_a,
+            json!({ "old_password": "admin-password", "new_password": "new-password-1" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert!(retry_after.is_some(), "429 必须带 Retry-After");
+
+        // 同一台反代后面的客户端 B 完全不受影响（不共享 127.0.0.1，也不共享旧的 0.0.0.0 桶）
+        let (status, _, body) = via_proxy(
+            &app,
+            "203.0.113.11",
+            &client_b,
+            json!({ "old_password": "admin-password", "new_password": "new-password-2" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     }
 
     #[tokio::test]

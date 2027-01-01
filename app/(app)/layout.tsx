@@ -12,6 +12,7 @@ import { Dropdown, Empty, Spin } from '@douyinfe/semi-ui'
 import { ROLE_LABELS, useMe } from '../lib/use-me'
 import type { Permission } from '../lib/use-me'
 import ChangePasswordModal from '../ui/ChangePasswordModal'
+import PasskeyModal from '../ui/PasskeyModal'
 import ThemeButton from '../ui/ThemeButton'
 import { useLocalStorageValue, useSystemTheme, useTheme } from '../lib/utils'
 import { formatVersion } from '../lib/status'
@@ -232,6 +233,7 @@ function AppLayout({ children, area, permission }: { children: ReactNode; area?:
   const isMobile = useIsMobile()
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [passwordOpen, setPasswordOpen] = useState(false)
+  const [passkeyOpen, setPasskeyOpen] = useState(false)
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const asideRef = useRef<HTMLElement>(null)
   const burgerRef = useRef<HTMLButtonElement>(null)
@@ -278,7 +280,7 @@ function AppLayout({ children, area, permission }: { children: ReactNode; area?:
       const firstNavItem = asideRef.current?.querySelector<HTMLElement>('nav a[href]')
       const initialFocusTarget = firstNavItem ?? asideRef.current
       initialFocusTarget?.focus()
-    } else if (!mobileNavOpen && wasMobileNavOpen.current && !passwordOpen) {
+    } else if (!mobileNavOpen && wasMobileNavOpen.current && !passwordOpen && !passkeyOpen) {
       if (mobileNavTriggerRef.current === 'more' && moreTabBtnRef.current) {
         moreTabBtnRef.current.focus()
       } else {
@@ -286,7 +288,7 @@ function AppLayout({ children, area, permission }: { children: ReactNode; area?:
       }
     }
     wasMobileNavOpen.current = mobileNavOpen
-  }, [isMobile, mobileNavOpen, passwordOpen])
+  }, [isMobile, mobileNavOpen, passwordOpen, passkeyOpen])
 
   useEffect(() => {
     if (!isMobile || !mobileNavOpen) return
@@ -423,6 +425,10 @@ function AppLayout({ children, area, permission }: { children: ReactNode; area?:
     if (isMobile) setMobileNavOpen(false)
     setPasswordOpen(true)
   }
+  const openPasskeyDialog = () => {
+    if (isMobile) setMobileNavOpen(false)
+    setPasskeyOpen(true)
+  }
   const logout = async () => {
     try {
       await fetch(`${API_BASE}/v1/logout`, { method: 'POST', credentials: 'include' })
@@ -553,7 +559,10 @@ function AppLayout({ children, area, permission }: { children: ReactNode; area?:
                   <Dropdown.Title>
                     {username} · {roleLabel}
                   </Dropdown.Title>
-                  <Dropdown.Item onClick={openPasswordDialog}>修改密码</Dropdown.Item>
+                  <Dropdown.Item onClick={openPasswordDialog}>
+                    {me?.has_password === false ? '设置密码' : '修改密码'}
+                  </Dropdown.Item>
+                  <Dropdown.Item onClick={openPasskeyDialog}>通行密钥</Dropdown.Item>
                   <Dropdown.Divider />
                   <Dropdown.Item type="danger" onClick={logout}>
                     退出登录
@@ -635,10 +644,14 @@ function AppLayout({ children, area, permission }: { children: ReactNode; area?:
         />
       )}
       {showUser && (
-        <ChangePasswordModal
-          visible={passwordOpen}
-          onClose={() => setPasswordOpen(false)}
-        />
+        <>
+          <ChangePasswordModal
+            visible={passwordOpen}
+            onClose={() => setPasswordOpen(false)}
+            hasPassword={me?.has_password !== false}
+          />
+          <PasskeyModal visible={passkeyOpen} me={me} onClose={() => setPasskeyOpen(false)} />
+        </>
       )}
     </div>
   )

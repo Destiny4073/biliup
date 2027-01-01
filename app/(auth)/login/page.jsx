@@ -1,11 +1,15 @@
 'use client'
 
-import React, {useState, useRef} from 'react';
+import React, {useState, useRef, useSyncExternalStore} from 'react';
 import {Form, Checkbox, Button, Toast, Banner, Spin} from '@douyinfe/semi-ui';
 import styles from './index.module.scss';
 import {apiFetch} from "../../lib/api-streamer";
 import {resolveLoginDestination} from "../../lib/login-redirect";
+import {passkeyErrorMessage, passkeySupported, serializeAssertionCredential, toRequestOptions} from "../../lib/webauthn";
 import useSWR from "swr";
+
+// 浏览器能力不会变，不需要订阅
+const noopSubscribe = () => () => {};
 
 const fetcher = async (url) => {
     const res = await apiFetch(url);
@@ -32,7 +36,12 @@ const Component = () => {
     const [forceSetupToken, setForceSetupToken] = useState(false);
     const [remember, setRemember] = useState(false);
     const [loading, setLoading] = useState(false);
+    const [passkeyLoading, setPasskeyLoading] = useState(false);
     const formApi = useRef(null);
+
+    // 通行密钥需要安全上下文（HTTPS 或 localhost）。构建时没有 window：服务端快照恒为 false，
+    // 水合后再取客户端的值，静态 HTML 与首帧保持一致
+    const passkeyReady = useSyncExternalStore(noopSubscribe, passkeySupported, () => false);
 
     // 使用 SWR 检查用户是否存在
     const { data, error, isLoading } = useSWR('/v1/users/biliup', fetcher, {
@@ -112,6 +121,54 @@ const Component = () => {
             console.error('Submit error:', err);
         } finally {
             setLoading(false);
+        }
+    };
+
+    // 用通行密钥登录：不用输用户名，浏览器列出本站登记过的凭据，由凭据本身确定是谁
+    const handlePasskeyLogin = async () => {
+        setPasskeyLoading(true);
+        try {
+            const optionsRes = await apiFetch('/v1/webauthn/login/options', {method: 'POST'});
+            if (!optionsRes.ok) {
+                const result = await optionsRes.json().catch(() => ({}));
+                Toast.error(result.message || '无法开始通行密钥登录');
+                return;
+            }
+            const options = await optionsRes.json();
+            const credential = await navigator.credentials.get({publicKey: toRequestOptions(options)});
+            if (!credential) {
+                return;
+            }
+            const response = await apiFetch('/v1/webauthn/login', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({id: options.id, credential: serializeAssertionCredential(credential)}),
+            });
+
+            if (response.ok) {
+                Toast.success('登录成功');
+                const urlParams = new URLSearchParams(window.location.search);
+                const nextPath = urlParams.get('next');
+                if (nextPath) {
+                    const destination = resolveLoginDestination(nextPath, window.location.origin);
+                    if (destination) {
+                        window.location.assign(destination);
+                        return;
+                    }
+                }
+                window.location.assign('/');
+            } else {
+                const result = await response.json().catch(() => ({}));
+                Toast.error(result.message || '通行密钥登录失败');
+            }
+        } catch (err) {
+            // 用户取消、超时、浏览器拒绝都走这里
+            Toast.error(passkeyErrorMessage(err, '登录'));
+            console.error('Passkey login error:', err);
+        } finally {
+            setPasskeyLoading(false);
         }
     };
 
@@ -241,6 +298,14 @@ const Component = () => {
                         >
                             {isRegisterMode ? '注册' : '登录'}
                         </Button>
+                        {!isRegisterMode && passkeyReady && (
+                            <>
+                                <div className={styles.divider}><span>或</span></div>
+                                <Button block loading={passkeyLoading} onClick={handlePasskeyLogin}>
+                                    使用通行密钥登录
+                                </Button>
+                            </>
+                        )}
                         {!isRegisterMode && (
                             <div style={{ marginTop: '16px', textAlign: 'center', color: 'var(--semi-color-text-2)', fontSize: '13px' }}>
                                 忘记密码？请超级管理员在「用户管理」中重置，或在服务器上运行

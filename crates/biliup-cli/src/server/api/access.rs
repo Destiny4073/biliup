@@ -270,6 +270,7 @@ mod tests {
         ("PUT", "/v1/web-users/1"),
         ("DELETE", "/v1/web-users/1"),
         ("POST", "/v1/web-users/1/logout-all"),
+        ("DELETE", "/v1/web-users/1/passkey"),
     ];
 
     /// 已批准的矩阵（#1717「按倾向」）：`(方法, 路径) → (操作员, 只读)` 能否访问；超管全部可访问。
@@ -475,6 +476,7 @@ mod tests {
                 "/v1/web-users/{id}/logout-all",
                 post(|| async { StatusCode::OK }),
             )
+            .route("/v1/web-users/{id}/passkey", any())
             .route_layer(from_fn(require_permission))
     }
 

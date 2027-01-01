@@ -8,7 +8,11 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+/// 可信代理环境变量：逗号分隔的 IP 或 CIDR（如 `"172.17.0.0/16,10.0.0.0/8"`）。
+/// 默认仅信任本机环回（`127.0.0.0/8`、`::1/128`），覆盖同机 Nginx / Caddy / 隧道客户端。
+pub const TRUSTED_PROXIES_ENV: &str = "BILIUP_TRUSTED_PROXIES";
 
 const PROXY_HEADERS: &[&str] = &[
     "x-forwarded-for",
@@ -67,6 +71,111 @@ fn is_loopback_url_header(raw_url: &str) -> bool {
     }
     let authority = &parsed[url::Position::BeforeHost..url::Position::AfterPort];
     is_loopback_host(authority)
+}
+
+pub(crate) fn parse_trusted_proxies(raw: &str) -> Vec<(IpAddr, u8)> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .filter_map(|item| {
+            let (ip_part, prefix_part) = item.split_once('/').unwrap_or((item, ""));
+            let ip = ip_part.parse::<IpAddr>().ok()?;
+            let max = if ip.is_ipv4() { 32 } else { 128 };
+            let prefix = if prefix_part.is_empty() {
+                max
+            } else {
+                prefix_part.parse::<u8>().ok().filter(|p| *p <= max)?
+            };
+            Some((ip, prefix))
+        })
+        .collect()
+}
+
+fn trusted_proxies() -> Vec<(IpAddr, u8)> {
+    let mut nets = vec![
+        (IpAddr::V4(Ipv4Addr::LOCALHOST), 8),
+        (IpAddr::V6(Ipv6Addr::LOCALHOST), 128),
+    ];
+    if let Ok(raw) = std::env::var(TRUSTED_PROXIES_ENV) {
+        nets.extend(parse_trusted_proxies(&raw));
+    }
+    nets
+}
+
+fn is_trusted_proxy(ip: IpAddr, trusted: &[(IpAddr, u8)]) -> bool {
+    let ip = ip.to_canonical();
+    trusted.iter().any(|&(net, prefix)| {
+        let net = net.to_canonical();
+        match (ip, net) {
+            (IpAddr::V4(ip), IpAddr::V4(net)) => {
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    u32::MAX << (32 - prefix)
+                };
+                (u32::from(ip) & mask) == (u32::from(net) & mask)
+            }
+            (IpAddr::V6(ip), IpAddr::V6(net)) => {
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    u128::MAX << (128 - prefix)
+                };
+                (u128::from(ip) & mask) == (u128::from(net) & mask)
+            }
+            _ => false,
+        }
+    })
+}
+
+/// 只在直连对端属于可信代理时解析转发头：
+/// - `X-Forwarded-For` 从右往左跳过可信代理，取第一个不可信 IP（最左值可能是客户端伪造的）；
+/// - 遇到空白/乱码段立刻退回 `peer`，不越过脏数据继续向左找；
+/// - 没有 `X-Forwarded-For` 时回退到单值的 `X-Real-IP`；都不行则退回 `peer`。
+pub(crate) fn client_ip_from_trusted(
+    peer: IpAddr,
+    headers: &HeaderMap,
+    trusted: &[(IpAddr, u8)],
+) -> IpAddr {
+    let peer = peer.to_canonical();
+    if !is_trusted_proxy(peer, trusted) {
+        return peer;
+    }
+    let xff = headers.get_all("x-forwarded-for");
+    if xff.iter().next().is_some() {
+        for value in xff.iter().rev().take(16) {
+            let Ok(value) = value.to_str() else {
+                return peer;
+            };
+            for part in value.split(',').rev().take(32) {
+                let Ok(ip) = part.trim().parse::<IpAddr>() else {
+                    return peer;
+                };
+                let ip = ip.to_canonical();
+                if !is_trusted_proxy(ip, trusted) {
+                    return ip;
+                }
+            }
+        }
+        return peer;
+    }
+    if let Some(value) = headers
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok())
+        && let Ok(ip) = value.trim().parse::<IpAddr>()
+    {
+        return ip.to_canonical();
+    }
+    peer
+}
+
+/// HTTP 登录 / 凭据接口共用的客户端 IP：无 `ConnectInfo`（如单测直调）时返回 `None`。
+pub(crate) fn real_client_ip(
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: &HeaderMap,
+) -> Option<IpAddr> {
+    let peer_ip = peer.map(|Extension(ConnectInfo(addr))| addr.ip())?;
+    Some(client_ip_from_trusted(peer_ip, headers, &trusted_proxies()))
 }
 
 pub(crate) fn request_requires_setup_token(
@@ -200,10 +309,10 @@ mod post {
     pub async fn login(
         mut auth_session: AuthSession,
         peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+        headers: HeaderMap,
         Json(creds): Json<Credentials>,
     ) -> impl IntoResponse {
-        let client_ip =
-            peer.map(|axum::Extension(axum::extract::ConnectInfo(addr))| addr.ip().to_canonical());
+        let client_ip = super::real_client_ip(peer, &headers);
         let Some(_permit) = auth_session.backend.try_acquire_login_slot() else {
             return (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -333,6 +442,53 @@ mod tests {
         let bytes = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
         let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         (status, set_cookie, json)
+    }
+
+    #[test]
+    fn real_client_ip_only_trusts_forwarding_from_trusted_proxies() {
+        let trusted = super::parse_trusted_proxies("127.0.0.0/8, ::1/128, 172.17.0.0/16");
+        let loopback: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let public: std::net::IpAddr = "203.0.113.10".parse().unwrap();
+
+        // 不可信直连对端：哪怕带 X-Real-IP / XFF 也一律忽略
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("x-forwarded-for", "198.51.100.1".parse().unwrap());
+        headers.insert("x-real-ip", "198.51.100.2".parse().unwrap());
+        assert_eq!(
+            super::client_ip_from_trusted(public, &headers, &trusted),
+            public
+        );
+
+        // 本机反代追加模式：客户端自带最左假 IP，取最右不可信的真实地址
+        headers.insert(
+            "x-forwarded-for",
+            "198.51.100.99, 203.0.113.10, 172.17.0.2".parse().unwrap(),
+        );
+        assert_eq!(
+            super::client_ip_from_trusted(loopback, &headers, &trusted),
+            "203.0.113.10".parse::<std::net::IpAddr>().unwrap()
+        );
+
+        // 脏数据在最右：不越过它向左猜，退回直连 peer
+        headers.insert("x-forwarded-for", "203.0.113.10, garbage".parse().unwrap());
+        assert_eq!(
+            super::client_ip_from_trusted(loopback, &headers, &trusted),
+            loopback
+        );
+
+        // IPv4 映射 IPv6 环回同样识别为可信代理
+        let mapped: std::net::IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        headers.insert("x-real-ip", "203.0.113.20".parse().unwrap());
+        let mut only_real = axum::http::HeaderMap::new();
+        only_real.insert("x-real-ip", "203.0.113.20".parse().unwrap());
+        assert_eq!(
+            super::client_ip_from_trusted(mapped, &only_real, &trusted),
+            "203.0.113.20".parse::<std::net::IpAddr>().unwrap()
+        );
+
+        // 非法 CIDR / 超范围前缀不会 panic，也不会被收录
+        assert!(super::parse_trusted_proxies("bad, 10.0.0.0/33, ::1/129").is_empty());
+        assert_eq!(super::parse_trusted_proxies("0.0.0.0/0").len(), 1);
     }
 
     #[tokio::test]

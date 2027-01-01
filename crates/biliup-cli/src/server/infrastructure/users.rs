@@ -1,5 +1,6 @@
 use crate::server::infrastructure::connection_pool::ConnectionPool;
 use crate::server::infrastructure::permissions::Role;
+use crate::server::infrastructure::webauthn::RelyingParty;
 use axum_login::{AuthUser, AuthnBackend, UserId};
 use password_auth::{generate_hash, verify_password};
 use ring::hmac;
@@ -24,13 +25,26 @@ static PASSWORD_TASKS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 pub const MIN_PASSWORD_BYTES: usize = 8;
 pub const MAX_PASSWORD_BYTES: usize = 1024;
 pub const MAX_USERNAME_CHARS: usize = 32;
+/// 通行密钥的名字只用于显示（如「Chrome · Windows」）
+pub const MAX_PASSKEY_NAME_CHARS: usize = 64;
 
-/// 同一 `(客户端 IP, 用户名)` 连续失败这么多次后锁定 [`LOGIN_LOCK`]。
+/// 一次通行密钥登记 / 登录从发出挑战到校验的有效期。
+pub const PASSKEY_CHALLENGE_TTL: Duration = Duration::from_secs(300);
+/// 在途挑战只在内存里；登录挑战与已登录态的登记/重认证挑战分开存放，避免公开接口挤占敏感操作。
+const MAX_TRACKED_PASSKEY_CHALLENGES: usize = 1024;
+const MAX_TRACKED_PASSKEY_LOGIN_CHALLENGES: usize = 2048;
+/// 用通行密钥重新验证身份后，这么久之内可以设置密码；过了要再刷一次。
+pub const REAUTHENTICATION_TTL: Duration = Duration::from_secs(300);
+const MAX_TRACKED_REAUTHENTICATIONS: usize = 4096;
+
+/// 同一 `(客户端 IP, 用户名)` 在 1 小时内失败 5 次锁定 1 小时。
 const MAX_LOGIN_FAILURES: u32 = 5;
-/// 同一客户端 IP 跨用户名累计失败这么多次后锁定 [`LOGIN_LOCK`]，防止单 IP 横向喷洒口令。
-const MAX_IP_LOGIN_FAILURES: u32 = 20;
-const LOGIN_LOCK: Duration = Duration::from_secs(30);
-const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(300);
+const USER_LOGIN_LOCK: Duration = Duration::from_secs(60 * 60);
+const USER_LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(60 * 60);
+/// 同一客户端 IP 跨用户名（含通行密钥登录）在 1 天内累计失败 10 次锁定 1 天，防横向口令喷洒。
+const MAX_IP_LOGIN_FAILURES: u32 = 10;
+const IP_LOGIN_LOCK: Duration = Duration::from_secs(24 * 60 * 60);
+const IP_LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 /// 限流表只在内存里；带严格 LRU 上界，任意数量外部 IP 也不能无界增长内存。
 const MAX_TRACKED_USERNAMES: usize = 4096;
 const MAX_TRACKED_IPS: usize = 4096;
@@ -63,11 +77,19 @@ async fn password_matches(password: String, hash: String) -> Result<bool, task::
     .await
 }
 
-/// 用户不存在时也跑一次同等代价的校验，免得靠响应时间枚举用户名。
+/// 用户不存在（或没有密码）时也跑一次同等代价的校验，免得靠响应时间枚举用户名。
+/// 用每个进程随机生成、没人知道的“口令”生成哈希：等时校验永远不可能被猜中，
+/// 即使某个调用点漏了 `has_password` 判断，也不会退化成用固定字符串就能登录的后门密码。
 fn dummy_hash() -> String {
     static DUMMY: OnceLock<String> = OnceLock::new();
     DUMMY
-        .get_or_init(|| generate_hash("biliup-timing-equalizer"))
+        .get_or_init(|| {
+            let secret: String = random_32_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            generate_hash(secret)
+        })
         .clone()
 }
 
@@ -89,6 +111,20 @@ pub fn validate_new_password(password: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+pub fn validate_passkey_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty()
+        || name.trim() != name
+        || name.chars().count() > MAX_PASSKEY_NAME_CHARS
+        || name.chars().any(char::is_control)
+    {
+        return Err("通行密钥名称须为 1 至 64 个字符，且首尾不能有空白");
+    }
+    Ok(())
+}
+
+/// 删除了密码的账号，`password_hash` 存的是这个空串：Argon2 校验它必然失败，密码登录随之关闭。
+pub const NO_PASSWORD: &str = "";
+
 #[derive(FromRow)]
 struct UserRow {
     id: i64,
@@ -103,6 +139,10 @@ struct UserRow {
 
 const USER_COLUMNS: &str =
     "id, username, password_hash, role, disabled, session_version, created_at, last_login_at";
+
+const PASSKEY_QUERY: &str =
+    "SELECT user_id, credential_id, public_key, sign_count, name, created_at, last_used_at
+     FROM web_user_passkeys";
 
 /// Web 用户（`web_users` 表）。
 #[derive(Clone, Serialize, Deserialize)]
@@ -151,6 +191,44 @@ fn session_auth_hash(password_hash: &str, session_version: i64) -> Vec<u8> {
     }
 }
 
+impl User {
+    /// 没有密码（只用通行密钥登录）时为 false。
+    pub fn has_password(&self) -> bool {
+        self.password_hash != NO_PASSWORD
+    }
+}
+
+/// 用户登记的通行密钥（`web_user_passkeys` 表，每人最多一把）。
+#[derive(Clone, FromRow)]
+pub struct Passkey {
+    pub user_id: i64,
+    pub credential_id: Vec<u8>,
+    /// COSE_Key 的 CBOR 原文
+    pub public_key: Vec<u8>,
+    pub sign_count: i64,
+    pub name: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+/// 接口里返回给前端的通行密钥信息（不含凭据 ID 与公钥）。
+#[derive(Debug, Clone, Serialize)]
+pub struct PasskeySummary {
+    pub name: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+impl From<&Passkey> for PasskeySummary {
+    fn from(passkey: &Passkey) -> Self {
+        PasskeySummary {
+            name: passkey.name.clone(),
+            created_at: passkey.created_at,
+            last_used_at: passkey.last_used_at,
+        }
+    }
+}
+
 // 手动实现 Debug，避免把密码哈希打进日志
 impl std::fmt::Debug for User {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -185,6 +263,10 @@ pub struct UserSummary {
     pub disabled: bool,
     pub created_at: i64,
     pub last_login_at: Option<i64>,
+    /// false：密码已删除，只能用通行密钥登录
+    pub has_password: bool,
+    /// 已登记的通行密钥（每人最多一把）
+    pub passkey: Option<PasskeySummary>,
 }
 
 impl From<&User> for UserSummary {
@@ -196,6 +278,8 @@ impl From<&User> for UserSummary {
             disabled: user.disabled,
             created_at: user.created_at,
             last_login_at: user.last_login_at,
+            has_password: user.has_password(),
+            passkey: None,
         }
     }
 }
@@ -350,12 +434,12 @@ impl Default for Attempts {
 }
 
 impl Attempts {
-    fn is_expired(&self, now: Instant) -> bool {
+    fn is_expired(&self, now: Instant, window: Duration) -> bool {
         match self.locked_until {
             Some(until) => until <= now,
             None => self
                 .last_failure
-                .is_none_or(|last| now.saturating_duration_since(last) > LOGIN_FAILURE_WINDOW),
+                .is_none_or(|last| now.saturating_duration_since(last) > window),
         }
     }
 }
@@ -406,6 +490,18 @@ impl<K: Clone + Eq + std::hash::Hash, V> BoundedLru<K, V> {
         Some(value)
     }
 
+    /// 新增或覆盖一条；满时先淘汰已过期的记录，仍满时淘汰最久未触碰的记录。
+    fn insert(&mut self, key: K, value: V, is_expired: impl Fn(&V) -> bool) {
+        if let Some(old_seq) = self.entries.get(&key).map(|(_, seq)| *seq) {
+            self.order.remove(&old_seq);
+        } else if self.entries.len() >= self.capacity {
+            self.make_room(&is_expired);
+        }
+        let seq = self.touch_seq();
+        self.order.insert(seq, key.clone());
+        self.entries.insert(key, (value, seq));
+    }
+
     fn get_or_insert_default(&mut self, key: K, is_expired: impl Fn(&V) -> bool) -> &mut V
     where
         V: Default,
@@ -414,22 +510,7 @@ impl<K: Clone + Eq + std::hash::Hash, V> BoundedLru<K, V> {
             return self.get_mut(&key).expect("checked above");
         }
         if self.entries.len() >= self.capacity {
-            let expired_seqs: Vec<u64> = self
-                .entries
-                .iter()
-                .filter_map(|(_, (v, seq))| is_expired(v).then_some(*seq))
-                .collect();
-            for seq in expired_seqs {
-                if let Some(old_key) = self.order.remove(&seq) {
-                    self.entries.remove(&old_key);
-                }
-            }
-            while self.entries.len() >= self.capacity {
-                let Some((_, oldest_key)) = self.order.pop_first() else {
-                    break;
-                };
-                self.entries.remove(&oldest_key);
-            }
+            self.make_room(&is_expired);
         }
         let seq = self.touch_seq();
         self.order.insert(seq, key.clone());
@@ -439,6 +520,26 @@ impl<K: Clone + Eq + std::hash::Hash, V> BoundedLru<K, V> {
             .or_insert_with(|| (V::default(), seq))
             .0
     }
+
+    /// 淘汰到容量以下：先淘汰已过期的记录，仍满时淘汰最久未触碰的记录。
+    fn make_room(&mut self, is_expired: &dyn Fn(&V) -> bool) {
+        let expired_seqs: Vec<u64> = self
+            .entries
+            .iter()
+            .filter_map(|(_, (v, seq))| is_expired(v).then_some(*seq))
+            .collect();
+        for seq in expired_seqs {
+            if let Some(old_key) = self.order.remove(&seq) {
+                self.entries.remove(&old_key);
+            }
+        }
+        while self.entries.len() >= self.capacity {
+            let Some((_, oldest_key)) = self.order.pop_first() else {
+                break;
+            };
+            self.entries.remove(&oldest_key);
+        }
+    }
 }
 
 struct LoginLimiterInner {
@@ -446,9 +547,10 @@ struct LoginLimiterInner {
     by_ip: BoundedLru<IpAddr, Attempts>,
 }
 
-/// 按 `(客户端 IP, 用户名)` 与单 IP 聚合双维度登录限流：
-/// - 同一 IP 对同一用户名连续失败 5 次锁 30 秒（外部 IP 无法锁死合法管理员自己的 IP）；
-/// - 同一 IP 跨用户名累计失败 20 次锁 30 秒（拦截单 IP 横向口令喷洒）；
+/// 双维度限流器，密码（`Backend::limiter`）与通行密钥登录（`Backend::passkey_limiter`）
+/// 各持有一份互不相通的实例：两者各自保持激进参数，但密码爆破不会锁死免密 Passkey 登录。
+/// - 同一 IP 对同一用户名 1 小时内失败 5 次锁 1 小时；
+/// - 同一 IP 跨用户名 1 天内累计失败 10 次锁 1 天；
 /// - 两张表均采用有界 LRU，任意海量随机 IP 或用户名也不会无界撑大内存。
 struct LoginLimiter {
     inner: Mutex<LoginLimiterInner>,
@@ -486,8 +588,22 @@ impl LoginLimiter {
         let mut guard = self.inner.lock().unwrap();
         let ip = Self::canonical_ip(client_ip);
         let key = Self::key(client_ip, username);
-        Self::count(&mut guard.by_ip_user, key, MAX_LOGIN_FAILURES, now);
-        Self::count(&mut guard.by_ip, ip, MAX_IP_LOGIN_FAILURES, now);
+        Self::count(
+            &mut guard.by_ip_user,
+            key,
+            MAX_LOGIN_FAILURES,
+            USER_LOGIN_FAILURE_WINDOW,
+            USER_LOGIN_LOCK,
+            now,
+        );
+        Self::count(
+            &mut guard.by_ip,
+            ip,
+            MAX_IP_LOGIN_FAILURES,
+            IP_LOGIN_FAILURE_WINDOW,
+            IP_LOGIN_LOCK,
+            now,
+        );
     }
 
     fn retry_after(
@@ -499,8 +615,9 @@ impl LoginLimiter {
         let mut guard = self.inner.lock().unwrap();
         let ip = Self::canonical_ip(client_ip);
         let key = Self::key(client_ip, username);
-        let user_wait = Self::locked_remaining(&mut guard.by_ip_user, &key, now);
-        let ip_wait = Self::locked_remaining(&mut guard.by_ip, &ip, now);
+        let user_wait =
+            Self::locked_remaining(&mut guard.by_ip_user, &key, now, USER_LOGIN_FAILURE_WINDOW);
+        let ip_wait = Self::locked_remaining(&mut guard.by_ip, &ip, now, IP_LOGIN_FAILURE_WINDOW);
         match (user_wait, ip_wait) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (Some(a), None) => Some(a),
@@ -521,13 +638,28 @@ impl LoginLimiter {
         let mut guard = self.inner.lock().unwrap();
         let ip = Self::canonical_ip(client_ip);
         let key = Self::key(client_ip, username);
-        let user_wait = Self::locked_remaining(&mut guard.by_ip_user, &key, now);
-        let ip_wait = Self::locked_remaining(&mut guard.by_ip, &ip, now);
+        let user_wait =
+            Self::locked_remaining(&mut guard.by_ip_user, &key, now, USER_LOGIN_FAILURE_WINDOW);
+        let ip_wait = Self::locked_remaining(&mut guard.by_ip, &ip, now, IP_LOGIN_FAILURE_WINDOW);
         if let Some(wait) = user_wait.into_iter().chain(ip_wait).max() {
             return Err(wait);
         }
-        Self::count(&mut guard.by_ip_user, key, MAX_LOGIN_FAILURES, now);
-        Self::count(&mut guard.by_ip, ip, MAX_IP_LOGIN_FAILURES, now);
+        Self::count(
+            &mut guard.by_ip_user,
+            key,
+            MAX_LOGIN_FAILURES,
+            USER_LOGIN_FAILURE_WINDOW,
+            USER_LOGIN_LOCK,
+            now,
+        );
+        Self::count(
+            &mut guard.by_ip,
+            ip,
+            MAX_IP_LOGIN_FAILURES,
+            IP_LOGIN_FAILURE_WINDOW,
+            IP_LOGIN_LOCK,
+            now,
+        );
         Ok(())
     }
 
@@ -535,6 +667,7 @@ impl LoginLimiter {
         map: &mut BoundedLru<K, Attempts>,
         key: &K,
         now: Instant,
+        window: Duration,
     ) -> Option<Duration> {
         let entry = map.get_mut(key)?;
         match entry.locked_until {
@@ -546,7 +679,7 @@ impl LoginLimiter {
             None => {
                 if entry
                     .last_failure
-                    .is_some_and(|last| now.saturating_duration_since(last) > LOGIN_FAILURE_WINDOW)
+                    .is_some_and(|last| now.saturating_duration_since(last) > window)
                 {
                     *entry = Attempts::default();
                 }
@@ -559,20 +692,22 @@ impl LoginLimiter {
         map: &mut BoundedLru<K, Attempts>,
         key: K,
         threshold: u32,
+        window: Duration,
+        lock: Duration,
         now: Instant,
     ) {
-        let entry = map.get_or_insert_default(key, |item| item.is_expired(now));
+        let entry = map.get_or_insert_default(key, |item| item.is_expired(now, window));
         if entry.locked_until.is_none()
             && entry
                 .last_failure
-                .is_some_and(|last| now.saturating_duration_since(last) > LOGIN_FAILURE_WINDOW)
+                .is_some_and(|last| now.saturating_duration_since(last) > window)
         {
             *entry = Attempts::default();
         }
         entry.failures = entry.failures.saturating_add(1);
         entry.last_failure = Some(now);
         if entry.failures >= threshold {
-            entry.locked_until = Some(now + LOGIN_LOCK);
+            entry.locked_until = Some(now + lock);
         }
     }
 
@@ -600,14 +735,59 @@ pub enum AuthOutcome {
     RateLimited { retry_after: Duration },
 }
 
+/// 已登录状态下核对密码的结果。同样走登录限流：会话被盗的人不能借这些接口无限次猜密码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialCheck {
+    Ok,
+    Wrong,
+    RateLimited { retry_after: Duration },
+}
+
+/// 一次在途的通行密钥登记 / 登录：挑战与信赖方只记在服务端内存里，[`PASSKEY_CHALLENGE_TTL`] 内有效、用一次即作废。
+#[derive(Clone)]
+pub(crate) struct PasskeyChallenge {
+    pub(crate) rp: RelyingParty,
+    pub(crate) challenge: Vec<u8>,
+    pub(crate) purpose: ChallengePurpose,
+    session_id: Option<String>,
+    created_at: Instant,
+}
+
+/// Passkey 免密登录请求里没有用户名：在 Passkey 专用限流器的 `(IP, 用户名)` 表里用空字符串
+/// 占位桶，其失败计入 Passkey 专用限流器的单 IP 1 天 10 次总桶，不碰密码限流器。
+const PASSKEY_LIMITER_USERNAME: &str = "";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChallengePurpose {
+    /// 登记到 `user_id` 名下、保存为 `name`；校验时必须还是这个用户在请求
+    Register { user_id: i64, name: String },
+    /// 登录
+    Login,
+    /// 已登录的用户再刷一次自己的通行密钥，为设置密码等敏感操作证明本人
+    Reauthenticate { user_id: i64 },
+}
+
+impl PasskeyChallenge {
+    fn is_expired(&self) -> bool {
+        self.created_at.elapsed() >= PASSKEY_CHALLENGE_TTL
+    }
+}
+
 /// 认证后端
 #[derive(Clone)]
 pub struct Backend {
     db: ConnectionPool,
+    /// 密码登录与密码确认专用限流（与 Passkey 登录互不干扰）
     limiter: Arc<LoginLimiter>,
+    /// 通行密钥登录专用限流：同样是激进参数，但不被密码失败连坐
+    passkey_limiter: Arc<LoginLimiter>,
     login_slots: Arc<Semaphore>,
     setup_token: Arc<SetupTokenState>,
     bootstrap_lock: Arc<AsyncMutex<()>>,
+    passkey_login_challenges: Arc<Mutex<BoundedLru<[u8; 32], PasskeyChallenge>>>,
+    passkey_account_challenges: Arc<Mutex<BoundedLru<[u8; 32], PasskeyChallenge>>>,
+    /// 最近用通行密钥重新验证过身份的会话（会话 ID → 过期时刻）
+    reauthenticated: Arc<Mutex<BoundedLru<String, Instant>>>,
 }
 
 impl std::fmt::Debug for Backend {
@@ -649,6 +829,16 @@ pub enum UpdateUserError {
     NotFound,
     #[error("the last enabled administrator cannot be removed, disabled or demoted")]
     LastAdmin,
+    #[error("the account has no passkey")]
+    NoPasskey,
+    #[error("the account already has a passkey")]
+    PasskeyExists,
+    #[error("removing this would leave the account without a way to log in")]
+    LastLoginMethod,
+    #[error("the session has not re-authenticated with a passkey")]
+    ReauthenticationRequired,
+    #[error("too many failed attempts, try again later")]
+    RateLimited { retry_after: Duration },
     #[error("database error")]
     Database(#[from] sqlx::Error),
     #[error("password hashing task failed")]
@@ -684,10 +874,147 @@ impl Backend {
         Self {
             db,
             limiter: Arc::new(LoginLimiter::default()),
+            passkey_limiter: Arc::new(LoginLimiter::default()),
             login_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_LOGIN_REQUESTS)),
             setup_token: Arc::new(SetupTokenState::from_configured_env(configured_token)),
             bootstrap_lock: Arc::new(AsyncMutex::new(())),
+            passkey_login_challenges: Arc::new(Mutex::new(BoundedLru::new(
+                MAX_TRACKED_PASSKEY_LOGIN_CHALLENGES,
+            ))),
+            passkey_account_challenges: Arc::new(Mutex::new(BoundedLru::new(
+                MAX_TRACKED_PASSKEY_CHALLENGES,
+            ))),
+            reauthenticated: Arc::new(Mutex::new(BoundedLru::new(MAX_TRACKED_REAUTHENTICATIONS))),
         }
+    }
+
+    /// 发一个通行密钥挑战，返回 (挑战 ID, 挑战原文)。ID 交给客户端原样带回，用它取回挑战。
+    /// 登录挑战放入独立池子，不会挤掉登记或重认证的挑战；`session_id` 用来绑定签发时的会话。
+    pub(crate) fn issue_passkey_challenge(
+        &self,
+        rp: RelyingParty,
+        purpose: ChallengePurpose,
+        session_id: Option<String>,
+    ) -> ([u8; 32], Vec<u8>) {
+        let pool = if matches!(purpose, ChallengePurpose::Login) {
+            &self.passkey_login_challenges
+        } else {
+            &self.passkey_account_challenges
+        };
+        let (id, challenge) = (random_32_bytes(), random_32_bytes().to_vec());
+        let entry = PasskeyChallenge {
+            rp,
+            challenge: challenge.clone(),
+            purpose,
+            session_id,
+            created_at: Instant::now(),
+        };
+        pool.lock()
+            .unwrap()
+            .insert(id, entry, PasskeyChallenge::is_expired);
+        (id, challenge)
+    }
+
+    /// 取回并作废一个挑战；ID 不对、已用过、已过期或会话不匹配都返回 `None`。
+    /// 会话不匹配时不销毁原挑战，原会话仍可正常完成；用过或过期才真正移除。
+    pub(crate) fn take_passkey_challenge(
+        &self,
+        id: &[u8],
+        session_id: Option<&str>,
+    ) -> Option<PasskeyChallenge> {
+        let id: [u8; 32] = id.try_into().ok()?;
+        for pool in [
+            &self.passkey_login_challenges,
+            &self.passkey_account_challenges,
+        ] {
+            let mut guard = pool.lock().unwrap();
+            match guard.get_mut(&id) {
+                Some(entry) if entry.is_expired() => {
+                    guard.remove(&id);
+                }
+                Some(entry) if entry.session_id.as_deref() == session_id => {
+                    return guard.remove(&id);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// 开始一次通行密钥登录尝试：走 Passkey 专用的激进限流桶（同 IP 1 小时 5 次锁 1 小时、
+    /// 同 IP 1 天 10 次锁 1 天），与密码限流完全隔离。由签发挑战的 `/v1/webauthn/login/options`
+    /// 调用——一次登录尝试从发挑战开始就算数，只刷 options 不提交 `/login` 也会被锁定；
+    /// 未锁定则先记账再放行，防并发绕过；成功由 [`Self::record_passkey_login_success`] 回清本次记账。
+    pub(crate) fn begin_passkey_login_attempt(
+        &self,
+        client_ip: Option<IpAddr>,
+    ) -> Result<(), Duration> {
+        self.passkey_limiter
+            .begin_attempt(client_ip, PASSKEY_LIMITER_USERNAME, Instant::now())
+    }
+
+    /// 一次通行密钥登录成功：清掉 Passkey 占位桶失败计数（等价于密码登录成功后的单用户名重置），
+    /// 并在 Passkey 单 IP 桶里减去本次预记的一次。
+    pub(crate) fn record_passkey_login_success(&self, client_ip: Option<IpAddr>) {
+        self.passkey_limiter
+            .record_success(client_ip, PASSKEY_LIMITER_USERNAME);
+    }
+
+    /// 这个会话刚用通行密钥验证过身份：[`REAUTHENTICATION_TTL`] 之内允许设置密码等敏感操作。
+    pub(crate) fn mark_reauthenticated(&self, session_id: &str) {
+        self.reauthenticated.lock().unwrap().insert(
+            session_id.to_owned(),
+            Instant::now() + REAUTHENTICATION_TTL,
+            |expires_at| *expires_at <= Instant::now(),
+        );
+    }
+
+    pub(crate) fn recently_reauthenticated(&self, session_id: &str) -> bool {
+        let mut guard = self.reauthenticated.lock().unwrap();
+        let Some(expires_at) = guard.get_mut(&session_id.to_owned()) else {
+            return false;
+        };
+        if *expires_at > Instant::now() {
+            return true;
+        }
+        guard.remove(&session_id.to_owned());
+        false
+    }
+
+    /// 已登录状态下核对密码（改凭据前的确认）。和登录一样走限流、一样在用户没有密码时
+    /// 照常跑一次同等代价的校验：会话被盗的人既不能借它无限次猜密码，也看不出账号有没有密码。
+    pub(crate) async fn check_password_from_ip(
+        &self,
+        user: &User,
+        password: String,
+        client_ip: Option<IpAddr>,
+    ) -> Result<CredentialCheck, UpdateUserError> {
+        let client_ip = client_ip.map(|ip| ip.to_canonical());
+        let now = Instant::now();
+        if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
+            return Ok(
+                match self.limiter.retry_after(client_ip, &user.username, now) {
+                    Some(retry_after) => CredentialCheck::RateLimited { retry_after },
+                    None => CredentialCheck::Wrong,
+                },
+            );
+        }
+        if let Err(retry_after) = self.limiter.begin_attempt(client_ip, &user.username, now) {
+            return Ok(CredentialCheck::RateLimited { retry_after });
+        }
+        let hash = if user.has_password() {
+            user.password_hash.clone()
+        } else {
+            dummy_hash()
+        };
+        let matches = password_matches(password, hash).await?;
+        // 没有密码的账号永远核对不过：上面的 dummy 校验只为等时，不构成登录凭据
+        if !user.has_password() || !matches {
+            // 失败在 begin_attempt 里已经记过账
+            return Ok(CredentialCheck::Wrong);
+        }
+        self.limiter.record_success(client_ip, &user.username);
+        Ok(CredentialCheck::Ok)
     }
 
     /// 获取单次 HTTP 登录在途并发槽位；满载时立即拒绝，避免洪泛请求在 Argon2/SQLite 前堆积。
@@ -947,25 +1274,222 @@ impl Backend {
         Ok(())
     }
 
-    /// 用户自己改密：校验旧密码，成功后递增会话版本并返回新的用户（调用方据此重新登录当前会话）。
+    /// 用户自己改密：按客户端 IP 走密码限流核对旧密码，成功后递增会话版本并返回新的用户
+    /// （调用方据此重新登录当前会话）。触发限流时返回 [`UpdateUserError::RateLimited`]，
+    /// 调用方应回 429 而不是「密码不正确」。
+    /// 只用通行密钥的账号没有旧密码，要走 [`Self::set_own_password`]。
     pub async fn change_own_password(
         &self,
         id: i64,
         old_password: String,
         new_password: String,
+        client_ip: Option<IpAddr>,
     ) -> Result<Option<User>, UpdateUserError> {
         validate_new_password(&new_password).map_err(UpdateUserError::Invalid)?;
         let Some(user) = self.find_by_id(id).await? else {
             return Err(UpdateUserError::NotFound);
         };
-        if old_password.len() > MAX_PASSWORD_BYTES
-            || !password_matches(old_password, user.password_hash.clone()).await?
+        if !user.has_password() {
+            return Err(UpdateUserError::ReauthenticationRequired);
+        }
+        match self
+            .check_password_from_ip(&user, old_password, client_ip)
+            .await?
         {
-            return Ok(None);
+            CredentialCheck::Ok => {}
+            CredentialCheck::Wrong => return Ok(None),
+            CredentialCheck::RateLimited { retry_after } => {
+                return Err(UpdateUserError::RateLimited { retry_after });
+            }
         }
         let password_hash = hash_password(new_password).await?;
         self.set_own_password_if_current(&user, &password_hash)
             .await
+    }
+
+    /// 只用通行密钥的账号设置密码。证明的是「持有通行密钥」而不是「持有会话」：会话被盗的人
+    /// 不能借此设一个自己的密码、再把原主的通行密钥删掉。没有旧密码可核对，所以要求这个会话
+    /// 刚用通行密钥重新验证过（[`Self::mark_reauthenticated`]）。
+    pub async fn set_own_password(
+        &self,
+        verified: &User,
+        session_id: &str,
+        new_password: String,
+    ) -> Result<Option<User>, UpdateUserError> {
+        if verified.has_password() {
+            return Err(UpdateUserError::Invalid("该账号已有密码，请修改密码"));
+        }
+        if !self.recently_reauthenticated(session_id) {
+            return Err(UpdateUserError::ReauthenticationRequired);
+        }
+        validate_new_password(&new_password).map_err(UpdateUserError::Invalid)?;
+        let password_hash = hash_password(new_password).await?;
+        let updated = self
+            .set_own_password_if_current(verified, &password_hash)
+            .await?;
+        if updated.is_some() {
+            // 验证用一次即作废：这个会话想再走一次敏感操作，要重新刷通行密钥
+            self.reauthenticated
+                .lock()
+                .unwrap()
+                .remove(&session_id.to_owned());
+        }
+        Ok(updated)
+    }
+
+    /// 删除自己的密码（之后只能用通行密钥登录）。调用方已用 [`Self::check_password_from_ip`]
+    /// 核对过 `verified` 这份快照的密码；这里在同一条 UPDATE 里再确认密码、会话版本都没变且仍有通行密钥。
+    /// 成功后其它会话全部失效，返回新的用户（调用方据此重新登录当前会话）。
+    pub async fn remove_own_password(
+        &self,
+        verified: &User,
+    ) -> Result<Option<User>, UpdateUserError> {
+        if !verified.has_password() {
+            return Err(UpdateUserError::Invalid("该账号没有设置密码"));
+        }
+        let row: Option<UserRow> = sqlx::query_as(&format!(
+            "UPDATE web_users SET password_hash = '{NO_PASSWORD}',
+                session_version = session_version + 1, updated_at = unixepoch()
+             WHERE id = ?1 AND password_hash = ?2 AND session_version = ?3 AND disabled = 0
+               AND EXISTS (SELECT 1 FROM web_user_passkeys p WHERE p.user_id = web_users.id)
+             RETURNING {USER_COLUMNS}"
+        ))
+        .bind(verified.id)
+        .bind(&verified.password_hash)
+        .bind(verified.session_version)
+        .fetch_optional(&self.db)
+        .await?;
+        match row {
+            Some(row) => row.try_into().map(Some).map_err(UpdateUserError::Database),
+            // 快照过期：期间被改密、强制下线或禁用了，让调用方按「密码不正确」处理
+            None => match self.passkey(verified.id).await? {
+                Some(_) => Ok(None),
+                None => Err(UpdateUserError::NoPasskey),
+            },
+        }
+    }
+
+    /// 删除通行密钥。没有密码的账号不能删：删了就没有任何登录方式了，这一条写在 DELETE 的条件里。
+    pub async fn delete_passkey(&self, user_id: i64) -> Result<(), UpdateUserError> {
+        let result = sqlx::query(
+            "DELETE FROM web_user_passkeys
+             WHERE user_id = ?1
+               AND EXISTS (SELECT 1 FROM web_users u WHERE u.id = ?1 AND u.password_hash != '')",
+        )
+        .bind(user_id)
+        .execute(&self.db)
+        .await?;
+        if result.rows_affected() == 0 {
+            let error = if self.find_by_id(user_id).await?.is_none() {
+                UpdateUserError::NotFound
+            } else if self.passkey(user_id).await?.is_none() {
+                UpdateUserError::NoPasskey
+            } else {
+                UpdateUserError::LastLoginMethod
+            };
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// 登记通行密钥。已有的一把不能被覆盖（`user_id` 是主键），凭据 ID 也不能与别人的重复。
+    pub async fn add_passkey(
+        &self,
+        user_id: i64,
+        credential_id: Vec<u8>,
+        public_key: Vec<u8>,
+        name: String,
+    ) -> Result<(), UpdateUserError> {
+        let result = sqlx::query(
+            "INSERT INTO web_user_passkeys (user_id, credential_id, public_key, sign_count, name)
+             VALUES (?, ?, ?, 0, ?)",
+        )
+        .bind(user_id)
+        .bind(credential_id)
+        .bind(public_key)
+        .bind(name)
+        .execute(&self.db)
+        .await;
+        if let Err(error) = result {
+            return match error {
+                sqlx::Error::Database(ref db) if db.is_unique_violation() => {
+                    // user_id 冲突是本人已有通行密钥；credential_id 冲突是凭据已被其它账号占用，分开报错。
+                    if self.passkey(user_id).await?.is_some() {
+                        Err(UpdateUserError::PasskeyExists)
+                    } else {
+                        Err(UpdateUserError::Invalid(
+                            "该通行密钥凭据已被占用，无法重复登记",
+                        ))
+                    }
+                }
+                sqlx::Error::Database(ref db) if db.is_foreign_key_violation() => {
+                    Err(UpdateUserError::NotFound)
+                }
+                error => Err(UpdateUserError::Database(error)),
+            };
+        }
+        Ok(())
+    }
+
+    /// 一次通行密钥登录成功：记下认证器计数器（只增不减：同步型通行密钥在多台设备间计数器可能回退）
+    /// 与最近使用时间。
+    pub async fn record_passkey_use(
+        &self,
+        user_id: i64,
+        sign_count: u32,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE web_user_passkeys
+             SET sign_count = MAX(sign_count, ?), last_used_at = unixepoch()
+             WHERE user_id = ?",
+        )
+        .bind(i64::from(sign_count))
+        .bind(user_id)
+        .execute(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn passkey(&self, user_id: i64) -> Result<Option<Passkey>, sqlx::Error> {
+        sqlx::query_as(&format!("{PASSKEY_QUERY} WHERE user_id = ?"))
+            .bind(user_id)
+            .fetch_optional(&self.db)
+            .await
+    }
+
+    /// 登录时按浏览器给出的凭据 ID 找通行密钥（进而知道是谁）。
+    pub async fn passkey_by_credential_id(
+        &self,
+        credential_id: &[u8],
+    ) -> Result<Option<Passkey>, sqlx::Error> {
+        sqlx::query_as(&format!("{PASSKEY_QUERY} WHERE credential_id = ?"))
+            .bind(credential_id)
+            .fetch_optional(&self.db)
+            .await
+    }
+
+    /// 用户管理列表：每个用户带通行密钥状态。
+    pub async fn list_user_summaries(&self) -> Result<Vec<UserSummary>, sqlx::Error> {
+        let passkeys: Vec<Passkey> = sqlx::query_as(PASSKEY_QUERY).fetch_all(&self.db).await?;
+        let mut passkeys: HashMap<i64, PasskeySummary> = passkeys
+            .iter()
+            .map(|passkey| (passkey.user_id, PasskeySummary::from(passkey)))
+            .collect();
+        let users = self.list_users().await?;
+        let mut users: Vec<UserSummary> = users.iter().map(UserSummary::from).collect();
+        for user in &mut users {
+            user.passkey = passkeys.remove(&user.id);
+        }
+        Ok(users)
+    }
+
+    /// 登录成功后记一笔最近登录时间。
+    pub async fn record_login(&self, user_id: i64) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE web_users SET last_login_at = unixepoch() WHERE id = ?")
+            .bind(user_id)
+            .execute(&self.db)
+            .await?;
+        Ok(())
     }
 
     /// Password verification and hashing can take long enough for another request to
@@ -1039,20 +1563,21 @@ impl Backend {
             .find_by_username(&creds.username)
             .await?
             .filter(|user| !user.disabled);
+        // 删了密码的账号也照常跑一次同等代价的校验，不让人靠响应时间看出「这个用户只用通行密钥」
         let hash = user
             .as_ref()
+            .filter(|user| user.has_password())
             .map(|user| user.password_hash.clone())
             .unwrap_or_else(dummy_hash);
         let matches = password_matches(creds.password, hash).await?;
-        // 失败在 begin_attempt 里已经记过账
-        let Some(user) = user.filter(|_| matches) else {
+        // 失败在 begin_attempt 里已经记过账。
+        // 没有密码的账号（只用通行密钥登录）永远不能走密码登录：dummy 校验只为等时，
+        // 绝不能让 `matches` 放行它（即便 `password` 恰好等于等时校验用的随机口令）。
+        let Some(user) = user.filter(|user| user.has_password() && matches) else {
             return Ok(AuthOutcome::InvalidCredentials);
         };
         self.limiter.record_success(client_ip, &creds.username);
-        sqlx::query("UPDATE web_users SET last_login_at = unixepoch() WHERE id = ?")
-            .bind(user.id)
-            .execute(&self.db)
-            .await?;
+        self.record_login(user.id).await?;
         Ok(AuthOutcome::Authenticated(user))
     }
 }
@@ -1094,6 +1619,14 @@ mod tests {
             password: password.into(),
             next: None,
         }
+    }
+
+    /// Passkey 专用限流器里该 IP 是否处于锁定期（只读，不记账）。
+    fn passkey_locked(backend: &Backend, ip: IpAddr) -> bool {
+        backend
+            .passkey_limiter
+            .retry_after(Some(ip), PASSKEY_LIMITER_USERNAME, Instant::now())
+            .is_some()
     }
 
     async fn backend() -> (tempfile::TempDir, Backend) {
@@ -1430,12 +1963,12 @@ mod tests {
         assert_ne!(after_logout.session_auth_hash(), original.as_slice());
 
         let changed = backend
-            .change_own_password(admin.id, "wrong-old".into(), "password-new".into())
+            .change_own_password(admin.id, "wrong-old".into(), "password-new".into(), None)
             .await
             .unwrap();
         assert!(changed.is_none(), "旧密码不对不能改");
         let changed = backend
-            .change_own_password(admin.id, "password-1".into(), "password-new".into())
+            .change_own_password(admin.id, "password-1".into(), "password-new".into(), None)
             .await
             .unwrap()
             .unwrap();
@@ -1461,6 +1994,390 @@ mod tests {
                 .reset_password("nobody", "password-cli".into())
                 .await,
             Err(UpdateUserError::NotFound)
+        ));
+    }
+
+    /// 账号必须始终留一种登录方式：没有通行密钥不能删密码，没有密码不能删通行密钥。
+    /// 没有密码的账号要设回密码，必须先在这个会话里用通行密钥重新验证过身份。
+    #[tokio::test]
+    async fn a_passwordless_account_keeps_its_passkey_until_a_password_is_back() {
+        let (_dir, backend) = backend().await;
+        let admin = backend
+            .bootstrap_admin(credentials("biliup", "password-1"))
+            .await
+            .unwrap();
+
+        assert!(
+            matches!(
+                backend.remove_own_password(&admin).await,
+                Err(UpdateUserError::NoPasskey)
+            ),
+            "没有通行密钥不能删密码"
+        );
+        assert!(matches!(
+            backend.delete_passkey(admin.id).await,
+            Err(UpdateUserError::NoPasskey)
+        ));
+
+        backend
+            .add_passkey(admin.id, vec![1; 16], vec![0xa0], "test key".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            backend.passkey(admin.id).await.unwrap().unwrap().name,
+            "test key"
+        );
+        assert!(
+            matches!(
+                backend
+                    .add_passkey(admin.id, vec![2; 16], vec![0xa0], "another".into())
+                    .await,
+                Err(UpdateUserError::PasskeyExists)
+            ),
+            "每人只能有一把"
+        );
+        // 别人的凭据 ID 冲突不能误报成「本人已有通行密钥」
+        let other = backend
+            .create_user("other-passkey", "password-2".into(), Role::Viewer)
+            .await
+            .unwrap();
+        assert!(matches!(
+            backend
+                .add_passkey(other.id, vec![1; 16], vec![0xa0], "squat".into())
+                .await,
+            Err(UpdateUserError::Invalid(_))
+        ));
+        assert!(backend.passkey(other.id).await.unwrap().is_none());
+
+        // 已登录状态下核对密码：对 / 错分得清
+        assert_eq!(
+            backend
+                .check_password_from_ip(&admin, "wrong password".into(), None)
+                .await
+                .unwrap(),
+            CredentialCheck::Wrong
+        );
+        assert_eq!(
+            backend
+                .check_password_from_ip(&admin, "password-1".into(), None)
+                .await
+                .unwrap(),
+            CredentialCheck::Ok
+        );
+
+        let passwordless = backend.remove_own_password(&admin).await.unwrap().unwrap();
+        assert!(!passwordless.has_password());
+        assert!(
+            backend
+                .authenticate(credentials("biliup", "password-1"))
+                .await
+                .unwrap()
+                .is_none(),
+            "删了密码，密码登录随之关闭"
+        );
+        assert!(
+            backend.get_user(&passwordless.id).await.unwrap().is_some(),
+            "账号本身照常可用"
+        );
+
+        assert!(
+            matches!(
+                backend.delete_passkey(admin.id).await,
+                Err(UpdateUserError::LastLoginMethod)
+            ),
+            "没有密码不能删通行密钥"
+        );
+        assert!(backend.passkey(admin.id).await.unwrap().is_some());
+
+        // 只有会话、没重新验证身份：设不了密码（否则会话被盗就能接管账号）
+        assert!(matches!(
+            backend
+                .change_own_password(admin.id, String::new(), "password-2".into(), None)
+                .await,
+            Err(UpdateUserError::ReauthenticationRequired)
+        ));
+        assert!(matches!(
+            backend
+                .set_own_password(&passwordless, "session-a", "password-2".into())
+                .await,
+            Err(UpdateUserError::ReauthenticationRequired)
+        ));
+        assert!(!backend.recently_reauthenticated("session-a"));
+
+        // 这个会话刷过通行密钥之后就能设；别的会话仍然不行
+        backend.mark_reauthenticated("session-a");
+        assert!(backend.recently_reauthenticated("session-a"));
+        assert!(!backend.recently_reauthenticated("session-b"));
+        let restored = backend
+            .set_own_password(&passwordless, "session-a", "password-2".into())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(restored.has_password());
+        assert!(
+            !backend.recently_reauthenticated("session-a"),
+            "重认证标记用一次即作废"
+        );
+        assert_ne!(
+            restored.session_auth_hash(),
+            passwordless.session_auth_hash()
+        );
+        assert!(
+            backend
+                .authenticate(credentials("biliup", "password-2"))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // 已有密码的账号走普通的改密，不能再走这条路
+        assert!(matches!(
+            backend
+                .set_own_password(&restored, "session-a", "password-3".into())
+                .await,
+            Err(UpdateUserError::Invalid(_))
+        ));
+        backend.delete_passkey(admin.id).await.unwrap();
+        assert!(backend.passkey(admin.id).await.unwrap().is_none());
+    }
+
+    /// 回归：只用通行密钥的账号不能用任何密码登录——尤其是等时校验那份 dummy 哈希的原文，
+    /// 或旧密码。已登录态核对密码同样不能把它判成 Ok（否则任何依赖该结果的接口都能被绕过）。
+    #[tokio::test]
+    async fn a_passwordless_account_cannot_log_in_with_any_password() {
+        let (_dir, backend) = backend().await;
+        let ip: IpAddr = "203.0.113.60".parse().unwrap();
+        let admin = backend
+            .bootstrap_admin(credentials("biliup", "password-1"))
+            .await
+            .unwrap();
+        backend
+            .add_passkey(admin.id, vec![1; 16], vec![0xa0], "key".into())
+            .await
+            .unwrap();
+        let passwordless = backend.remove_own_password(&admin).await.unwrap().unwrap();
+        assert!(!passwordless.has_password());
+
+        for guess in [
+            "password-1",
+            "biliup-timing-equalizer",
+            "guess-another",
+        ] {
+            let outcome = backend
+                .authenticate_from_ip(credentials("biliup", guess), Some(ip))
+                .await
+                .unwrap();
+            assert!(
+                matches!(outcome, AuthOutcome::InvalidCredentials),
+                "无密码账号被密码 {guess:?} 登录了"
+            );
+        }
+        // 空密码走参数校验分支，同样拒绝
+        assert!(matches!(
+            backend
+                .authenticate_from_ip(credentials("biliup", ""), Some(ip))
+                .await
+                .unwrap(),
+            AuthOutcome::InvalidCredentials
+        ));
+
+        // 已登录态核对密码：对无密码账号永远不是 Ok（即便猜到等时校验的原文）
+        for guess in ["password-1", "biliup-timing-equalizer"] {
+            let check = backend
+                .check_password_from_ip(&passwordless, guess.into(), None)
+                .await
+                .unwrap();
+            assert_eq!(check, CredentialCheck::Wrong, "guess {guess:?}");
+        }
+    }
+
+    /// 会话被盗的人借「添加通行密钥」这类接口猜密码，和登录一样 5 次就锁。
+    #[tokio::test]
+    async fn authenticated_password_checks_are_rate_limited() {
+        let (_dir, backend) = backend().await;
+        let admin = backend
+            .bootstrap_admin(credentials("biliup", "password-1"))
+            .await
+            .unwrap();
+        for _ in 0..MAX_LOGIN_FAILURES {
+            assert_eq!(
+                backend
+                    .check_password_from_ip(&admin, "wrong password".into(), None)
+                    .await
+                    .unwrap(),
+                CredentialCheck::Wrong
+            );
+        }
+        assert!(matches!(
+            backend
+                .check_password_from_ip(&admin, "password-1".into(), None)
+                .await
+                .unwrap(),
+            CredentialCheck::RateLimited { .. }
+        ));
+        // 登录也被锁住：两处共用同一份失败计数
+        assert!(matches!(
+            backend
+                .authenticate_from_ip(credentials("biliup", "password-1"), None)
+                .await
+                .unwrap(),
+            AuthOutcome::RateLimited { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn passkey_challenges_are_single_use() {
+        let (_dir, backend) = backend().await;
+        let rp = RelyingParty {
+            rp_id: "localhost".into(),
+            origin: "http://localhost:19159".into(),
+        };
+        let (id, challenge) = backend.issue_passkey_challenge(
+            rp.clone(),
+            ChallengePurpose::Login,
+            Some("session-a".into()),
+        );
+        assert_eq!(challenge.len(), 32);
+        assert!(
+            backend
+                .take_passkey_challenge(&id, Some("session-b"))
+                .is_none(),
+            "会话不匹配拒绝"
+        );
+        // 会话 B 的失败尝试不会销毁会话 A 的挑战：原会话仍可正常取用
+        let taken = backend
+            .take_passkey_challenge(&id, Some("session-a"))
+            .unwrap();
+        assert_eq!(taken.challenge, challenge);
+        assert_eq!(taken.purpose, ChallengePurpose::Login);
+        assert!(
+            backend
+                .take_passkey_challenge(&id, Some("session-a"))
+                .is_none(),
+            "用过即作废"
+        );
+        assert!(backend.take_passkey_challenge(&[0u8; 32], None).is_none());
+        assert!(
+            backend.take_passkey_challenge(&[1u8; 8], None).is_none(),
+            "长度不对的 ID"
+        );
+    }
+
+    #[tokio::test]
+    async fn public_login_challenge_flood_does_not_evict_account_challenges() {
+        let (_dir, backend) = backend().await;
+        let rp = RelyingParty {
+            rp_id: "localhost".into(),
+            origin: "http://localhost:19159".into(),
+        };
+        let (account_id, _) = backend.issue_passkey_challenge(
+            rp.clone(),
+            ChallengePurpose::Reauthenticate { user_id: 1 },
+            Some("session-a".into()),
+        );
+        for _ in 0..=MAX_TRACKED_PASSKEY_LOGIN_CHALLENGES {
+            backend.issue_passkey_challenge(rp.clone(), ChallengePurpose::Login, None);
+        }
+        assert!(
+            backend
+                .take_passkey_challenge(&account_id, Some("session-a"))
+                .is_some(),
+            "公开的登录挑战洪泛不能把已登录态的登记/重认证挑战挤掉"
+        );
+    }
+
+    #[tokio::test]
+    async fn passkey_login_uses_its_own_limiter_buckets() {
+        let (_dir, backend) = backend().await;
+        let ip: IpAddr = "203.0.113.8".parse().unwrap();
+
+        // 前 5 次尝试放行（第 5 次记账后桶锁定 1 小时），第 6 次起直接拒绝：激进参数不变
+        for _ in 0..MAX_LOGIN_FAILURES {
+            assert!(backend.begin_passkey_login_attempt(Some(ip)).is_ok());
+        }
+        assert!(passkey_locked(&backend, ip));
+        let retry = backend.begin_passkey_login_attempt(Some(ip)).unwrap_err();
+        assert!((Duration::from_secs(3500)..=Duration::from_secs(3600)).contains(&retry));
+
+        // Passkey 限流桶锁定完全不碰密码限流器
+        assert!(
+            passkey_locked(&backend, ip),
+            "Passkey 自身限流生效"
+        );
+        assert!(
+            backend
+                .limiter
+                .retry_after(Some(ip), "alice", Instant::now())
+                .is_none(),
+            "密码限流器不受 Passkey 失败影响"
+        );
+
+        // 另一个 IP 上：成功一次回清占位桶，并把 Passkey 单 IP 桶减去本次预记的一次
+        let ip2: IpAddr = "203.0.113.9".parse().unwrap();
+        assert!(backend.begin_passkey_login_attempt(Some(ip2)).is_ok());
+        assert!(backend.begin_passkey_login_attempt(Some(ip2)).is_ok());
+        backend.record_passkey_login_success(Some(ip2));
+        let guard = backend.passkey_limiter.inner.lock().unwrap();
+        assert!(
+            guard
+                .by_ip_user
+                .entries
+                .get(&(ip2, PASSKEY_LIMITER_USERNAME.to_string()))
+                .is_none()
+        );
+        assert_eq!(
+            guard.by_ip.entries.get(&ip2).map(|(a, _)| a.failures),
+            Some(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn password_ip_day_lock_does_not_lock_passkey_login() {
+        let (_dir, backend) = backend().await;
+        let ip: IpAddr = "203.0.113.77".parse().unwrap();
+
+        // 密码侧两次失败 + 4 次 Passkey 失败互不累计
+        for _ in 0..2 {
+            assert!(backend.begin_passkey_login_attempt(Some(ip)).is_ok());
+        }
+        assert!(!passkey_locked(&backend, ip));
+
+        // 密码侧 alice 错 5 次（锁 1 小时）+ bob 错 5 次：密码 IP 总桶凑满 10 次，锁 1 天
+        for username in ["alice", "bob"] {
+            for _ in 0..MAX_LOGIN_FAILURES {
+                assert!(matches!(
+                    backend
+                        .authenticate_from_ip(credentials(username, "wrong-pass"), Some(ip))
+                        .await
+                        .unwrap(),
+                    AuthOutcome::InvalidCredentials
+                ));
+            }
+        }
+        assert!(matches!(
+            backend
+                .authenticate_from_ip(credentials("carol", "password-1"), Some(ip))
+                .await
+                .unwrap(),
+            AuthOutcome::RateLimited { retry_after }
+                if retry_after >= Duration::from_secs(86000)
+        ));
+
+        // 同一 IP 密码登录被锁 1 天，通行密钥登录照样能发挑战、能尝试
+        assert!(!passkey_locked(&backend, ip));
+        assert!(backend.begin_passkey_login_attempt(Some(ip)).is_ok());
+
+        // 反方向也成立：另一个 IP 的 Passkey 自身触发 5 次/1 小时锁定后，该 IP 的密码登录仍可尝试
+        let ip3: IpAddr = "203.0.113.78".parse().unwrap();
+        for _ in 0..MAX_LOGIN_FAILURES {
+            assert!(backend.begin_passkey_login_attempt(Some(ip3)).is_ok());
+        }
+        assert!(passkey_locked(&backend, ip3));
+        assert!(matches!(
+            backend
+                .authenticate_from_ip(credentials("nobody", "guess-pass"), Some(ip3))
+                .await
+                .unwrap(),
+            AuthOutcome::InvalidCredentials
         ));
     }
 
@@ -1602,9 +2519,22 @@ mod tests {
             limiter.record_failure(Some(ip), "x", start);
         }
         assert!(limiter.is_locked(Some(ip), "X", start));
-        assert!(!limiter.is_locked(Some(ip), "x", start + LOGIN_LOCK + Duration::from_secs(1)));
-        limiter.record_failure(Some(ip), "x", start + LOGIN_LOCK + Duration::from_secs(1));
-        assert!(!limiter.is_locked(Some(ip), "x", start + LOGIN_LOCK + Duration::from_secs(1)));
+        assert!(limiter.is_locked(Some(ip), "x", start + Duration::from_secs(30)));
+        assert!(!limiter.is_locked(
+            Some(ip),
+            "x",
+            start + USER_LOGIN_LOCK + Duration::from_secs(1)
+        ));
+        limiter.record_failure(
+            Some(ip),
+            "x",
+            start + USER_LOGIN_LOCK + Duration::from_secs(1),
+        );
+        assert!(!limiter.is_locked(
+            Some(ip),
+            "x",
+            start + USER_LOGIN_LOCK + Duration::from_secs(1)
+        ));
     }
 
     #[tokio::test]
@@ -1675,7 +2605,7 @@ mod tests {
     }
 
     /// 限流不能被并发绕过：一批同时到达的猜测都在第一次失败落账之前过了锁定检查，就会全部真的去
-    /// 校验密码，「5 次锁 30 秒」形同虚设。还没出结果的尝试也要算数：同一用户名同时在途的尝试
+    /// 校验密码，「5 次锁 1 小时」形同虚设。还没出结果的尝试也要算数：同一用户名同时在途的尝试
     /// 到了上限，后来的请求（哪怕密码是对的）一律按失败处理。
     #[tokio::test]
     async fn concurrent_guesses_cannot_outrun_the_lock() {

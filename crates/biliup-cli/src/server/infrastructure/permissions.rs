@@ -451,7 +451,8 @@ pub fn required_permission(method: &Method, route: &str, raw_path: &str) -> Opti
         "/v1/web-users"
         | "/v1/web-users/roles"
         | "/v1/web-users/{id}"
-        | "/v1/web-users/{id}/logout-all" => UserManage,
+        | "/v1/web-users/{id}/logout-all"
+        | "/v1/web-users/{id}/passkey" => UserManage,
         _ => return None,
     };
     Some(permission)
@@ -486,6 +487,7 @@ mod tests {
             include_str!("../router.rs"),
             include_str!("../app.rs"),
             include_str!("../api/web_users.rs"),
+            include_str!("../api/webauthn.rs"),
             include_str!("../api/fleet.rs"),
             include_str!("../api/fleet_ha.rs"),
             include_str!("../api/douyu_validation.rs"),
@@ -498,6 +500,12 @@ mod tests {
             "/v1/logout",
             "/v1/me",
             "/v1/me/password",
+            "/v1/me/passkey",
+            "/v1/me/passkey/options",
+            "/v1/me/reauth",
+            "/v1/me/reauth/options",
+            "/v1/webauthn/login",
+            "/v1/webauthn/login/options",
         ];
         let methods = [
             Method::GET,

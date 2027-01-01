@@ -16,3 +16,5 @@ pub mod repositories;
 pub mod service_register;
 /// 用户认证相关
 pub mod users;
+/// 通行密钥（WebAuthn）协议校验：登记与登录断言
+pub mod webauthn;

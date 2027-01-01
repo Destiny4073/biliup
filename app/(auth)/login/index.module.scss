@@ -119,6 +119,25 @@
           color: var(--biliup-text-primary);
         }
 
+        // 密码登录与通行密钥登录之间的「或」
+        .divider {
+          display: flex;
+          flex-shrink: 0;
+          align-items: center;
+          align-self: stretch;
+          gap: 12px;
+          margin: -8px 0;
+          color: var(--biliup-text-tertiary);
+          font-size: var(--biliup-type-caption);
+
+          &::before,
+          &::after {
+            content: '';
+            flex: 1;
+            border-top: 1px solid var(--biliup-border-subtle);
+          }
+        }
+
         .inputs {
           display: flex;
           flex-direction: column;

@@ -3,7 +3,7 @@ use axum::http;
 use crate::server;
 use crate::server::api::spa::static_handler;
 use crate::server::api::ws::ws_logs;
-use crate::server::api::{access, auth, web_users};
+use crate::server::api::{access, auth, web_users, webauthn};
 use crate::server::errors::{AppError, AppResult};
 use crate::server::fleet::Fleet;
 use crate::server::infrastructure::service_register::ServiceRegister;
@@ -103,6 +103,14 @@ impl ApplicationController {
                 .announce_setup_token_if_uninitialized()
                 .await
                 .change_context(AppError::Unknown)?;
+            if std::env::var(server::api::auth::TRUSTED_PROXIES_ENV).is_err() {
+                info!(
+                    "login rate limiting only trusts proxy headers from loopback (127.0.0.0/8, ::1); \
+                     if a reverse proxy reaches biliup from another address (e.g. a Docker gateway), \
+                     set {} or all visitors will share one rate-limit bucket",
+                    server::api::auth::TRUSTED_PROXIES_ENV
+                );
+            }
         }
         let auth_layer = AuthManagerLayerBuilder::new(backend, session_layer).build();
 
@@ -406,7 +414,9 @@ fn with_optional_auth_and_dev_cors(
         app.merge(web_users::admin_router())
             .route_layer(from_fn(access::require_permission))
             .merge(web_users::me_router())
+            .merge(webauthn::me_router())
             .merge(auth::router())
+            .merge(webauthn::login_router())
     } else {
         app.route_layer(from_fn(access::unrestricted))
             .merge(web_users::unrestricted_me_router())

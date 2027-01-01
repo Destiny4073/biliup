@@ -69,4 +69,6 @@ pub mod template_cover;
 pub mod vod;
 /// Web 用户管理与 /v1/me
 pub mod web_users;
+/// 通行密钥（WebAuthn）登录与自助管理
+pub mod webauthn;
 pub mod ws;

@@ -20,9 +20,11 @@ import { API_BASE, fetcher, revalidateMe } from '@/app/lib/api-streamer'
 import { PERMISSION_LABELS, ROLE_LABELS, useMe } from '@/app/lib/use-me'
 import type { Permission, Role } from '@/app/lib/use-me'
 import { MIN_PASSWORD_LENGTH } from '@/app/ui/ChangePasswordModal'
+import PasskeyModal from '@/app/ui/PasskeyModal'
 import { humDate } from '@/app/lib/utils'
 import { timeAgo } from '@/app/lib/use-dashboard'
 import { useIsMobile } from '@/app/lib/useIsMobile'
+import type { PasskeyInfo } from '@/app/lib/webauthn'
 import { FormDialog } from '@/app/ui/shell'
 import styles from './page.module.scss'
 
@@ -33,6 +35,10 @@ interface WebUser {
   username: string
   role: Role
   disabled: boolean
+  /** false：密码已删除，只能用通行密钥登录 */
+  has_password: boolean
+  /** 已登记的通行密钥（每人最多一把） */
+  passkey: PasskeyInfo | null
   created_at: number
   last_login_at: number | null
 }
@@ -227,6 +233,7 @@ export default function UsersPage() {
     { revalidateOnFocus: false },
   )
   const [dialog, setDialog] = useState<Dialog>(null)
+  const [passkeyOpen, setPasskeyOpen] = useState(false)
 
   const refresh = () => {
     mutate().catch(() => undefined)
@@ -252,8 +259,41 @@ export default function UsersPage() {
     run(() => call('POST', `${USERS_KEY}/${user.id}/logout-all`), `${user.username} 已在所有设备下线`)
   const remove = (user: WebUser) =>
     run(() => call('DELETE', `${USERS_KEY}/${user.id}`), `已删除 ${user.username}`)
+  const removePasskey = (user: WebUser) =>
+    run(
+      () => call('DELETE', `${USERS_KEY}/${user.id}/passkey`),
+      `已移除 ${user.username} 的通行密钥`,
+    )
 
   const isSelf = (user: WebUser) => me?.id === user.id
+
+  // 通行密钥只能在本人的设备上登记，所以别人那一行只有「移除」；没有密码的账号不能移除（后端同样拦）
+  const passkeyActions = (user: WebUser) => {
+    if (isSelf(user)) {
+      return (
+        <Button size="small" theme="borderless" onClick={() => setPasskeyOpen(true)}>
+          通行密钥
+        </Button>
+      )
+    }
+    if (!user.passkey) return null
+    const removable = user.has_password
+    return (
+      <span title={removable ? undefined : '该账号没有密码，移除后将无法登录；请先重置密码'}>
+        <Popconfirm
+          title={`移除 ${user.username} 的通行密钥？`}
+          content="对方仍然可以用密码登录"
+          okType="danger"
+          onConfirm={() => removePasskey(user)}
+          disabled={!removable}
+        >
+          <Button size="small" theme="borderless" type="danger" disabled={!removable}>
+            移除通行密钥
+          </Button>
+        </Popconfirm>
+      </span>
+    )
+  }
 
   const actions = (user: WebUser) => {
     const self = isSelf(user)
@@ -265,6 +305,7 @@ export default function UsersPage() {
         <Button size="small" theme="borderless" onClick={() => setDialog({ kind: 'password', user })}>
           重置密码
         </Button>
+        {passkeyActions(user)}
         <Popconfirm
           title={user.disabled ? `启用 ${user.username}？` : `禁用 ${user.username}？`}
           content={user.disabled ? '启用后可以重新登录' : '禁用后无法登录，已登录的会话立即失效'}
@@ -324,11 +365,29 @@ export default function UsersPage() {
     ) : (
       <Text type="tertiary">从未登录</Text>
     )
+  /** 登录方式：密码与通行密钥至少有一样，这是后端保证的不变量 */
+  const loginMethods = (user: WebUser) => (
+    <span className={styles.loginMethods}>
+      {user.has_password ? <Tag size="small">密码</Tag> : <Text type="tertiary" size="small">无密码</Text>}
+      {user.passkey ? (
+        <span title={`${user.passkey.name} · 登记于 ${humDate(user.passkey.created_at)}`}>
+          <Tag size="small" color="cyan" type="light">
+            通行密钥
+          </Tag>
+        </span>
+      ) : (
+        <Text type="tertiary" size="small">
+          无通行密钥
+        </Text>
+      )}
+    </span>
+  )
 
   const columns = [
     { title: '用户名', dataIndex: 'username', render: (_: unknown, u: WebUser) => nameCell(u) },
     { title: '角色', dataIndex: 'role', width: 130, render: (_: unknown, u: WebUser) => roleCell(u) },
     { title: '状态', dataIndex: 'disabled', width: 90, render: (_: unknown, u: WebUser) => statusCell(u) },
+    { title: '登录方式', key: 'login_methods', dataIndex: 'id', width: 170, render: (_: unknown, u: WebUser) => loginMethods(u) },
     { title: '最后登录', dataIndex: 'last_login_at', width: 130, render: (_: unknown, u: WebUser) => lastLogin(u) },
     {
       title: '创建时间',
@@ -336,7 +395,7 @@ export default function UsersPage() {
       width: 180,
       render: (t: number) => <Text type="tertiary">{humDate(t)}</Text>,
     },
-    { title: '操作', dataIndex: 'id', width: 360, render: (_: unknown, u: WebUser) => actions(u) },
+    { title: '操作', dataIndex: 'id', width: 440, render: (_: unknown, u: WebUser) => actions(u) },
   ]
 
   let body
@@ -375,6 +434,7 @@ export default function UsersPage() {
             </div>
             <div className={styles.cardMeta}>
               {statusCell(user)}
+              <span>登录方式 {loginMethods(user)}</span>
               <span>最后登录 {lastLogin(user)}</span>
             </div>
             {actions(user)}
@@ -385,13 +445,14 @@ export default function UsersPage() {
   } else {
     body = (
       <div className={dc.card}>
-        <Table columns={columns} dataSource={users} rowKey="id" pagination={false} size="middle" scroll={{ x: 1060 }} />
+        <Table columns={columns} dataSource={users} rowKey="id" pagination={false} size="middle" scroll={{ x: 1240 }} />
       </div>
     )
   }
 
   const userCount = users?.length ?? 0
   const adminCount = users?.filter((u) => u.role === 'admin' && !u.disabled).length ?? 0
+  const passkeyCount = users?.filter((u) => u.passkey).length ?? 0
 
   return (
     <>
@@ -418,6 +479,9 @@ export default function UsersPage() {
             <span className={dc.kpiItem}>
               启用中的超级管理员 <b>{adminCount}</b>
             </span>
+            <span className={dc.kpiItem}>
+              已登记通行密钥 <b>{passkeyCount}</b>
+            </span>
           </div>
         )}
         {body}
@@ -435,6 +499,12 @@ export default function UsersPage() {
       {dialog && roles && (
         <UserDialog dialog={dialog} roles={roles} onClose={() => setDialog(null)} onDone={refresh} />
       )}
+      <PasskeyModal
+        visible={passkeyOpen}
+        me={me}
+        onClose={() => setPasskeyOpen(false)}
+        onChanged={refresh}
+      />
     </>
   )
 }

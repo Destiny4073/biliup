@@ -1,5 +1,6 @@
 import useSWR from 'swr'
 import { fetcher, ME_KEY } from './api-streamer'
+import type { PasskeyInfo } from './webauthn'
 
 export { ME_KEY }
 
@@ -61,6 +62,10 @@ export interface Me {
   permissions: Permission[]
   /** 未开启 `--auth` 时为 false：零鉴权，视为超级管理员 */
   auth_enabled: boolean
+  /** 只在开启 `--auth` 时有：false 表示密码已删除，只能用通行密钥登录 */
+  has_password?: boolean
+  /** 只在开启 `--auth` 时有：已登记的通行密钥（每人最多一把），没有为 null */
+  passkey?: PasskeyInfo | null
   /** 本机提供 Fleet 控制面能力，在任务平台内显示节点管理入口 */
   fleet_mode: boolean
   fleet_controller: boolean
