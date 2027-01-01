@@ -16,7 +16,7 @@ use super::{index, segment_path};
 use crate::server::config::Config;
 use crate::server::infrastructure::connection_pool::ConnectionPool;
 use sqlx::{Executor, Sqlite, SqliteConnection};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -118,6 +118,9 @@ pub struct Retention {
     pub pool: ConnectionPool,
     /// 大于 0 时分段一律先标 `pending_delete`，到期后由清理任务删除（「投稿后保留录像」）。
     pub keep_for_ms: i64,
+    /// 「过审后删除」（后处理步骤 `rm_review`）：拿到 BV 回执的分段即使 `keep_for_ms == 0` 也先标
+    /// `pending_delete`，等清理任务确认稿件过审公开后再删。
+    pub review_pass_required: bool,
 }
 
 impl Retention {
@@ -126,14 +129,26 @@ impl Retention {
         Self {
             pool,
             keep_for_ms: 0,
+            review_pass_required: false,
         }
     }
 
-    /// 按配置里的 `retention_hours` 保留。
+    /// 按配置里的 `retention_hours` 保留（普通 `rm` 用；`rm_review` 用 [`Self::after_review`]，不看保留小时数）。
     pub fn after_upload(pool: ConnectionPool, config: &Config) -> Self {
         Self {
             pool,
             keep_for_ms: hours_to_ms(config.retention_hours),
+            review_pass_required: false,
+        }
+    }
+
+    /// 后处理步骤 `rm_review`：忽略 `retention_hours`（`keep_for_ms = 0`），拿到 BV 回执的分段只等过审公开；
+    /// 剪辑引用与场次保留期保护仍然生效。
+    pub fn after_review(pool: ConnectionPool) -> Self {
+        Self {
+            pool,
+            keep_for_ms: 0,
+            review_pass_required: true,
         }
     }
 }
@@ -214,6 +229,25 @@ pub async fn remove(retention: &Retention, paths: &[&Path]) -> io::Result<Vec<Di
     let mut outcome: Vec<Option<Disposal>> = vec![None; paths.len()];
     let mut kept_danmaku: Vec<PathBuf> = Vec::new();
     let mut locked_error = None;
+    // 「过审后删除录像」开启时，先查出这批路径里哪些分段已经拿到 BV/av 投稿回执；
+    // 只有有回执的分段才推迟到确认过审后删，没回执的按原规则处理（避免无回执分段永久滞留）。
+    let mut review_receipts: HashSet<i64> = HashSet::new();
+    if retention.review_pass_required && !paths.is_empty() {
+        let normalized: Vec<String> = paths.iter().map(|&p| path_string(p)).collect();
+        let session_ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT session_id FROM segments WHERE path IN (SELECT value FROM json_each(?))",
+        )
+        .bind(sqlx::types::Json(&normalized))
+        .fetch_all(&retention.pool)
+        .await
+        .map_err(io::Error::other)?;
+        if !session_ids.is_empty() {
+            let receipts = super::store::playback_receipts(&retention.pool, &session_ids)
+                .await
+                .map_err(io::Error::other)?;
+            review_receipts.extend(receipts.keys().copied());
+        }
+    }
     for (i, path) in paths.iter().enumerate() {
         let segment = tracked(&retention.pool, path).await.map_err(|e| {
             warn!(path = %path.display(), error = %e, "查询分段记录失败，保留文件并停止删除");
@@ -227,7 +261,9 @@ pub async fn remove(retention: &Retention, paths: &[&Path]) -> io::Result<Vec<Di
             || segment.active_job
             || segment.pin_count > 0
             || segment.retain_until.is_some_and(|t| t > now);
-        if referenced || retention.keep_for_ms > 0 {
+        let wait_review =
+            retention.review_pass_required && review_receipts.contains(&segment.id);
+        if referenced || retention.keep_for_ms > 0 || wait_review {
             let danmaku = danmaku_in_batch(path, segment.danmaku_path.as_deref(), paths);
             defer(
                 &retention.pool,
@@ -235,6 +271,7 @@ pub async fn remove(retention: &Retention, paths: &[&Path]) -> io::Result<Vec<Di
                 retention.keep_for_ms,
                 now,
                 danmaku.as_deref(),
+                wait_review,
             )
             .await
             .map_err(|e| {
@@ -244,8 +281,9 @@ pub async fn remove(retention: &Retention, paths: &[&Path]) -> io::Result<Vec<Di
             info!(
                 path = %path.display(),
                 referenced,
+                wait_review,
                 keep_hours = retention.keep_for_ms / HOUR_MS,
-                "分段被引用或在保留期内，暂不删除，到期后由清理任务删除"
+                "分段被引用、在保留期内或待过审，暂不删除，满足条件后由清理任务删除"
             );
             outcome[i] = Some(Disposal::Deferred);
             kept_danmaku.extend(danmaku);
@@ -260,7 +298,7 @@ pub async fn remove(retention: &Retention, paths: &[&Path]) -> io::Result<Vec<Di
             // A locked source must not leave a successful upload permanently
             // uncollected. Retry the whole group through the normal sweeper.
             let danmaku = danmaku_in_batch(path, segment.danmaku_path.as_deref(), paths);
-            defer(&retention.pool, segment.id, 0, now, danmaku.as_deref())
+            defer(&retention.pool, segment.id, 0, now, danmaku.as_deref(), false)
                 .await
                 .map_err(io::Error::other)?;
             // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION. Only this file is busy;
@@ -316,18 +354,22 @@ async fn defer(
     keep_for_ms: i64,
     now: i64,
     danmaku: Option<&Path>,
+    review_wait: bool,
 ) -> sqlx::Result<()> {
     let delete_after = (keep_for_ms > 0).then(|| now.saturating_add(keep_for_ms));
+    // review_wait 只加不减：已被 rm_review 标过等过审的分段，后续普通 rm 推迟清理时也不撤掉这个要求。
     sqlx::query(
         "UPDATE segments SET state = 'pending_delete',
              delete_after = CASE WHEN ?1 IS NULL THEN delete_after
                                  ELSE MAX(COALESCE(delete_after, 0), ?1) END,
-             danmaku_path = COALESCE(danmaku_path, ?2)
+             danmaku_path = COALESCE(danmaku_path, ?2),
+             review_wait = MAX(review_wait, ?4)
          WHERE id = ?3",
     )
     .bind(delete_after)
     .bind(danmaku.map(path_string))
     .bind(id)
+    .bind(if review_wait { 1_i64 } else { 0_i64 })
     .execute(pool)
     .await?;
     Ok(())
@@ -526,6 +568,8 @@ struct Doomed {
     path: String,
     index_path: Option<String>,
     danmaku_path: Option<String>,
+    /// 该分段是否被 `rm_review` 标记为「须等过审公开后再删」（`segments.review_wait`）。
+    review_required: bool,
 }
 
 /// 删一个分段的文件：视频、关键帧索引、弹幕。视频本来就不在了也算删掉；其它错误（Windows 上
@@ -552,11 +596,54 @@ async fn delete_segment_files(pool: &ConnectionPool, segment: &Doomed) -> io::Re
 }
 
 /// 删掉到期（`delete_after` 已过）、没有引用、场次也不在保留期内的 `pending_delete` 分段，
-/// 返回删了几个。
+/// 返回删了几个。被 `rm_review` 标记了 `review_wait` 的分段须先确认 BV 已过审公开。
 pub async fn sweep_pending(pool: &ConnectionPool, now: i64) -> sqlx::Result<usize> {
+    sweep_pending_with_proxy(pool, now, None).await
+}
+
+async fn sweep_pending_with_proxy(
+    pool: &ConnectionPool,
+    now: i64,
+    proxy: Option<&str>,
+) -> sqlx::Result<usize> {
+    // 先在 MEDIA_LIFECYCLE 锁外查 B 站审核状态，避免网络等待卡住剪辑台的引用/删除操作。
+    let due = due_pending(pool, now).await?;
+    let review_ids: Vec<i64> = due
+        .iter()
+        .filter(|segment| segment.review_required)
+        .map(|segment| segment.id)
+        .collect();
+    let mut allowed_ids = HashSet::new();
+    if !review_ids.is_empty() {
+        match tokio::time::timeout(
+            Duration::from_secs(45),
+            super::review_gate::allowed_segment_ids(pool, &review_ids, proxy),
+        )
+        .await
+        {
+            Ok(Ok(set)) => allowed_ids = set,
+            Ok(Err(error)) => {
+                warn!(%error, "过审后删除：查询过审状态出错，本轮保留待审录像");
+            }
+            Err(_) => {
+                warn!("过审后删除：查询过审状态超时，本轮保留待审录像");
+            }
+        }
+    }
+    let ready: Vec<Doomed> = due
+        .into_iter()
+        .filter(|segment| !segment.review_required || allowed_ids.contains(&segment.id))
+        .collect();
     let _lifecycle = MEDIA_LIFECYCLE.write().await;
-    let due: Vec<Doomed> = sqlx::query_as(
-        "SELECT g.id, g.path, g.index_path, g.danmaku_path
+    remove_due_pending(pool, &ready).await
+}
+
+/// 查询已到保留期、当前无引用的 `pending_delete` 分段（不持有 `MEDIA_LIFECYCLE` 锁，
+/// 供「过审后删除」在锁外先查 B 站审核状态，避免网络等待卡住剪辑台引用操作）。
+async fn due_pending(pool: &ConnectionPool, now: i64) -> sqlx::Result<Vec<Doomed>> {
+    sqlx::query_as(
+        "SELECT g.id, g.path, g.index_path, g.danmaku_path,
+                (g.review_wait <> 0) AS review_required
          FROM segments g JOIN stream_sessions s ON s.id = g.session_id
          WHERE g.state = 'pending_delete' AND g.pin_count = 0
            AND NOT EXISTS (SELECT 1 FROM editor_sources r JOIN segments e ON e.id=r.segment_id WHERE e.path=g.path)
@@ -587,9 +674,13 @@ pub async fn sweep_pending(pool: &ConnectionPool, now: i64) -> sqlx::Result<usiz
     )
     .bind(now)
     .fetch_all(pool)
-    .await?;
+    .await
+}
+
+/// 删除给定的 `due` 分段（调用方须已持有 `MEDIA_LIFECYCLE` 写锁）。
+async fn remove_due_pending(pool: &ConnectionPool, due: &[Doomed]) -> sqlx::Result<usize> {
     let mut deleted = 0;
-    for segment in &due {
+    for segment in due {
         if index::live::is_live(Path::new(&segment.path)) {
             continue;
         }
@@ -696,6 +787,7 @@ where
             path: candidate.path.clone(),
             index_path: candidate.index_path.clone(),
             danmaku_path: candidate.danmaku_path.clone(),
+            review_required: false,
         };
         match delete_segment_files(pool, &doomed).await {
             Ok(()) => {
@@ -768,10 +860,19 @@ pub fn available_space(_dir: &Path) -> io::Result<u64> {
 }
 
 /// 跑一轮：先清理编辑器孤儿缓存/无主导入资产与到期的 `pending_delete`，再按 `min_free_space` 做水位兜底。
+#[cfg(test)]
 pub async fn sweep_once(pool: &ConnectionPool, min_free_space: Option<u64>) -> sqlx::Result<()> {
+    sweep_once_inner(pool, min_free_space, None).await
+}
+
+async fn sweep_once_inner(
+    pool: &ConnectionPool,
+    min_free_space: Option<u64>,
+    proxy: Option<&str>,
+) -> sqlx::Result<()> {
     let now = now_ms();
     sweep_editor_storage(pool, now).await?;
-    sweep_pending(pool, now).await?;
+    sweep_pending_with_proxy(pool, now, proxy).await?;
     if let Some(min_free) = min_free_space.filter(|v| *v > 0) {
         enforce_free_space(pool, min_free, now, available_space).await?;
     }
@@ -786,8 +887,11 @@ pub fn spawn_sweeper(pool: ConnectionPool, config: Arc<RwLock<Config>>) -> Sweep
         loop {
             ticker.tick().await;
             crate::server::auto_clip::cleanup::sweep(&pool, now_ms()).await;
-            let min_free_space = config.read().unwrap().min_free_space;
-            if let Err(e) = sweep_once(&pool, min_free_space).await {
+            let (min_free_space, proxy) = {
+                let cfg = config.read().unwrap();
+                (cfg.min_free_space, cfg.proxy.clone())
+            };
+            if let Err(e) = sweep_once_inner(&pool, min_free_space, proxy.as_deref()).await {
                 warn!(error = %e, "分段清理任务出错，下一分钟再试");
             }
         }

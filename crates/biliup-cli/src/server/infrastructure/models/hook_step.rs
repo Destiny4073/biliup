@@ -40,7 +40,7 @@ pub enum HookStep {
     Render {
         render: crate::server::common::processing::model::RenderRecipe,
     },
-    /// 删除文件格式："rm"
+    /// 删除文件格式："rm"（保留期/引用允许即删）或 "rm_review"（拿到 BV 回执的分段须等 B 站过审公开后再删）
     Remove(String),
 }
 
@@ -146,8 +146,8 @@ impl HookStep {
         self.execute_with_retention(video_paths, None).await
     }
 
-    /// 同 [`Self::execute`]；给了 `retention` 时 `rm` 对切片工作台记录的分段按引用与保留期推迟删除，
-    /// `mv` 之后更新分段的路径（见 [`retention`]）。
+    /// 同 [`Self::execute`]；给了 `retention` 时 `rm` / `rm_review` 对切片工作台记录的分段按引用与保留期
+    /// 推迟删除（`rm_review` 不看 `retention_hours`，有 BV 回执的分段须等稿件过审公开才清理），`mv` 之后更新分段的路径（见 [`retention`]）。
     pub async fn execute_with_retention(
         &self,
         video_paths: &[&Path],
@@ -191,6 +191,16 @@ impl HookStep {
             HookStep::Remove(cmd) if cmd == "rm" => match retention {
                 Some(retention) => {
                     retention::remove(retention, video_paths)
+                        .await
+                        .change_context(AppError::Unknown)?;
+                }
+                None => HookStep::remove_file(video_paths).await?,
+            },
+            HookStep::Remove(cmd) if cmd == "rm_review" => match retention {
+                Some(retention) => {
+                    // rm_review 不理全局「投稿后保留录像」小时数：有 BV 回执的过审即删，无回执的按未设保留期处理。
+                    let review_retention = Retention::after_review(retention.pool.clone());
+                    retention::remove(&review_retention, video_paths)
                         .await
                         .change_context(AppError::Unknown)?;
                 }

@@ -20,8 +20,8 @@ export interface PostprocessorFormStep {
 /** 后端 HookStep → 表单 {cmd, value}(回显 / 编辑用) */
 export function hookStepToForm(step: unknown): PostprocessorFormStep {
   if (typeof step === 'string') {
-    // Remove("rm")
-    return { cmd: 'rm' }
+    // Remove("rm") / Remove("rm_review")
+    return { cmd: step }
   }
   if (step && typeof step === 'object') {
     const s = step as Record<string, unknown>
@@ -49,6 +49,9 @@ export function formToHookStep(step: PostprocessorFormStep): unknown {
     case 'rm':
       // Remove("rm")
       return 'rm'
+    case 'rm_review':
+      // Remove("rm_review")：同 rm，但拿到 BV 回执的分段须等 B 站过审公开后再删
+      return 'rm_review'
     case 'run':
       return { run: value, ...(step.json === true ? { json: true } : {}) }
     case 'mv':

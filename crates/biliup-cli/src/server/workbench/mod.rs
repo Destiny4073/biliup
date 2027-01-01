@@ -18,6 +18,7 @@ pub mod live;
 pub mod markers;
 pub(crate) mod output_publish;
 pub mod recorder;
+pub(crate) mod review_gate;
 pub mod renders;
 pub mod retention;
 pub mod session_groups;

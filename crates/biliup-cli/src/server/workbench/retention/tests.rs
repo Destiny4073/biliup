@@ -112,6 +112,7 @@ fn retention(pool: &ConnectionPool, keep_for_ms: i64) -> Retention {
     Retention {
         pool: pool.clone(),
         keep_for_ms,
+        review_pass_required: false,
     }
 }
 
@@ -1321,4 +1322,154 @@ async fn locked_first_part_does_not_strand_later_uploaded_parts() {
     drop(lock);
     sweep_pending(&pool, now_ms() + 1000).await.unwrap();
     assert!(!first.exists() && !xml.exists());
+}
+
+async fn insert_bv_receipt(
+    pool: &ConnectionPool,
+    task_id: &str,
+    session_id: i64,
+    segment_id: i64,
+    bvid: &str,
+) {
+    let mut publications = serde_json::Map::new();
+    publications.insert(segment_id.to_string(), serde_json::json!([bvid, 1]));
+    let snapshot = serde_json::json!({
+        "session_id": session_id,
+        "bvid": bvid,
+        "publications": serde_json::Value::Object(publications),
+    });
+    sqlx::query(
+        "INSERT INTO upload_observation_tasks (id, source, scheduler_group, task_order, state, created_at, updated_at, snapshot)
+         VALUES (?, 'automatic', 'g', 1, 'succeeded', 0, 1, ?)",
+    )
+    .bind(task_id)
+    .bind(snapshot.to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn rm_review_defers_only_receipt_segments_even_with_zero_hours() {
+    let (dir, pool) = setup().await;
+    let sid = session(&pool, now_ms()).await;
+    let (seg_a, a) = segment(&pool, dir.path(), sid, "a.flv", 0, Some(1000), 64).await;
+    let (seg_b, b) = segment(&pool, dir.path(), sid, "b.flv", 1000, Some(2000), 64).await;
+    insert_bv_receipt(&pool, "t-a", sid, seg_a, "BV1KEEP").await;
+    let xml_a = a.with_extension("xml");
+    let xml_b = b.with_extension("xml");
+
+    let r = Retention {
+        pool: pool.clone(),
+        keep_for_ms: 0,
+        review_pass_required: true,
+    };
+    remove(&r, &[a.as_path(), xml_a.as_path(), b.as_path(), xml_b.as_path()])
+        .await
+        .unwrap();
+
+    assert_eq!(state(&pool, seg_a).await, "pending_delete");
+    assert!(a.exists() && xml_a.exists(), "有 BV 回执的分段须等过审再删");
+    assert_eq!(state(&pool, seg_b).await, "deleted");
+    assert!(!b.exists() && !xml_b.exists(), "无 BV 回执的分段不被过审检查拖住");
+
+    // 模拟审核确认后的清理动作：due_pending + remove_due_pending 会把录像和弹幕一起收掉。
+    let due = due_pending(&pool, now_ms() + 1000).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, seg_a);
+    assert_eq!(remove_due_pending(&pool, &due).await.unwrap(), 1);
+    assert!(!a.exists() && !xml_a.exists());
+    assert_eq!(state(&pool, seg_a).await, "deleted");
+}
+
+#[tokio::test]
+async fn rm_review_ignores_retention_hours_and_deletes_once_approved() {
+    let (dir, pool) = setup().await;
+    let sid = session(&pool, now_ms()).await;
+    let (seg_a, a) = segment(&pool, dir.path(), sid, "a.flv", 0, Some(1000), 64).await;
+    insert_bv_receipt(&pool, "t-a", sid, seg_a, "BV1TIME").await;
+
+    // 全局设了 72 小时「投稿后保留录像」，rm_review 也不理：不写 delete_after，过审即删。
+    let cfg = Config {
+        retention_hours: 72,
+        ..Config::default()
+    };
+    let plain_upload = Retention::after_upload(pool.clone(), &cfg);
+    process_video(
+        &[a.as_path()],
+        &[HookStep::Remove("rm_review".into())],
+        Some(&plain_upload),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(state(&pool, seg_a).await, "pending_delete");
+    assert!(a.exists(), "过审前仍须保留文件");
+    let (_, _, delete_after, _) = row(&pool, seg_a).await;
+    assert!(delete_after.is_none(), "rm_review 不得写入 retention_hours 的到期时间");
+
+    // due_pending 立刻把它列出来（只等过审），清理时连弹幕一起删。
+    let due = due_pending(&pool, now_ms()).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, seg_a);
+    assert!(due[0].review_required);
+    assert_eq!(remove_due_pending(&pool, &due).await.unwrap(), 1);
+    assert!(!a.exists());
+
+    // 对照组：普通 rm 在全局 72 小时保留期下仍然按原规则推迟 72 小时。
+    let (seg_b, b) = segment(&pool, dir.path(), sid, "b.flv", 1000, Some(2000), 64).await;
+    let before = now_ms();
+    remove(&plain_upload, &[b.as_path()]).await.unwrap();
+    let (_, _, delete_after_b, _) = row(&pool, seg_b).await;
+    assert!(delete_after_b.is_some_and(|t| t >= before + 72 * HOUR));
+    assert!(b.exists());
+}
+
+#[tokio::test]
+async fn rm_review_step_sets_review_wait_and_only_holds_receipt_segments() {
+    let (dir, pool) = setup().await;
+    let sid = session(&pool, now_ms()).await;
+    let (seg_a, a) = segment(&pool, dir.path(), sid, "rv-a.flv", 0, Some(1000), 64).await;
+    let (seg_b, b) = segment(&pool, dir.path(), sid, "rv-b.flv", 1000, Some(2000), 64).await;
+    insert_bv_receipt(&pool, "t-rv-a", sid, seg_a, "BV1WAIT").await;
+
+    // 用普通 after_upload（review_pass_required=false, keep_for_ms=0）执行后处理：
+    // 是 rm_review 步骤自己把这段录像标记成「须等过审」。
+    let retention = Retention::after_upload(pool.clone(), &Config::default());
+    process_video(
+        &[a.as_path(), b.as_path()],
+        &[HookStep::Remove("rm_review".into())],
+        Some(&retention),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(state(&pool, seg_a).await, "pending_delete");
+    assert!(a.exists(), "有 BV 回执的分段须等过审再删");
+    assert_eq!(state(&pool, seg_b).await, "deleted");
+    assert!(!b.exists(), "无 BV 回执的分段按普通 rm 立即删除");
+
+    let due = due_pending(&pool, now_ms()).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].id, seg_a);
+    assert!(due[0].review_required);
+
+    // 模拟后续一轮普通 rm 因引用等原因再次推迟该分段：review_wait 不能被抹掉。
+    sqlx::query("UPDATE segments SET pin_count = 1 WHERE id = ?")
+        .bind(seg_a)
+        .execute(&pool)
+        .await
+        .unwrap();
+    remove(&retention, &[a.as_path()]).await.unwrap();
+    sqlx::query("UPDATE segments SET pin_count = 0 WHERE id = ?")
+        .bind(seg_a)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let review_wait: i64 = sqlx::query_scalar("SELECT review_wait FROM segments WHERE id = ?")
+        .bind(seg_a)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(review_wait, 1);
 }

@@ -26,12 +26,13 @@ const COMMANDS: Record<string, { label: string; placeholder?: string; descriptio
   run: { label: 'run（运行）', placeholder: 'echo hello!', description: '使用当前运行用户在 shell 执行命令，例如 echo hello!。' },
   mv: { label: 'mv（移动到）', placeholder: 'backup/', description: '移动文件到指定目录，例如 backup/。' },
   rm: { label: 'rm（删除文件）', description: '删除本段视频、弹幕，以及压制或转封装留下的原片和中间文件；有保留期或剪辑引用时延后清理。' },
+  rm_review: { label: 'rm_review（过审后删除）', description: '清理范围与 rm 相同，但不看全局「投稿后保留录像」小时数：投稿拿到 BV/av 回执的分段先保留，确认 B 站稿件已过审公开（开放浏览）后即删；审核中、被退回或查询失败一律保留。未拿到回执的分段不等审核直接清理；被剪辑台引用时仍等引用释放。' },
   remux: { label: 'remux（转封装）', placeholder: 'mp4', description: '将视频转封装为 MP4，保留原文件。' },
   render: { label: 'render（画面与弹幕）', description: '将弹幕烧录、遮挡等操作应用到视频。' },
   webhook: { label: 'webhook', placeholder: 'https://example.com/webhook', description: '上传结束后 POST 直播与投稿信息（stream_info）及异常（caught_error）。返回 success 后才执行文件后处理；回调失败则保留文件。' },
 }
 function newStep(cmd: string): PostprocessorFormStep {
-  if (cmd === 'rm') return { cmd }
+  if (cmd === 'rm' || cmd === 'rm_review') return { cmd }
   if (cmd === 'remux') return { cmd, value: 'mp4' }
   if (cmd === 'render') {
     const recipe = defaultRecipe()
@@ -195,7 +196,7 @@ export function ProcessingFlowEditor({ value = {}, onChange, disabled, stage: ke
             ...(!(stage.commands as readonly string[]).includes(step.cmd || '') ? [{ value: step.cmd, label: `${step.cmd}（不支持）` }] : []),
             ...stage.commands.map(cmd => ({ value: cmd, label: COMMANDS[cmd].label })),
           ]} />
-        {step.cmd === 'rm' ? null
+        {step.cmd === 'rm' || step.cmd === 'rm_review' ? null
           : step.cmd === 'render' ? <span className={styles.parameterHint}>在下方配置画面与弹幕</span>
           : <Input aria-label={`${stage.title}参数 ${index + 1}`} aria-describedby={`${labelId}-${index}-help`} prefix="=" className={styles.parameter} disabled={disabled}
             value={step.value ?? ''} placeholder={COMMANDS[step.cmd || '']?.placeholder} onChange={text => change(index, { ...step, value: text })} />}

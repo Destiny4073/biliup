@@ -4,7 +4,7 @@ export const PROCESSING_STAGES = [
   { key: 'preprocessor', title: '下载前处理', commands: ['run'] },
   { key: 'segment_processor', title: '分段时后处理', commands: ['run', 'remux', 'render'] },
   { key: 'downloaded_processor', title: '下载后处理', commands: ['run'] },
-  { key: 'postprocessor', title: '后处理', commands: ['run', 'mv', 'rm', 'webhook'] },
+  { key: 'postprocessor', title: '后处理', commands: ['run', 'mv', 'rm', 'rm_review', 'webhook'] },
 ] as const
 export type ProcessingStage = typeof PROCESSING_STAGES[number]['key']
 export type ProcessingFlow = Partial<Record<ProcessingStage, PostprocessorFormStep[] | null>>
@@ -41,7 +41,7 @@ export function validateProcessingFlow(flow?: ProcessingFlow): string {
     for (const [index, step] of stageSteps(flow, stage.key).entries()) {
       const prefix = `${stage.title} · 步骤 ${index + 1}：`
       if (!(stage.commands as readonly string[]).includes(step.cmd ?? '')) return `${prefix}此阶段不支持该操作`
-      if (step.cmd === 'rm') continue
+      if (step.cmd === 'rm' || step.cmd === 'rm_review') continue
       if (!step.value?.trim()) return `${prefix}${step.cmd === 'run' ? '请填写命令' : step.cmd === 'mv' ? '请填写目标目录' : '请填写参数'}`
       if (step.cmd === 'webhook') {
         try {

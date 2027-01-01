@@ -29,7 +29,7 @@ function normalizeDraftSteps(rawSteps: unknown): unknown[] | null {
         return { run: String(record.run ?? record.value ?? '') }
       }
       if (typeof record.cmd === 'string') {
-        return record.cmd === 'rm' ? 'rm' : { [record.cmd]: record.value ?? '' }
+        return record.cmd === 'rm' || record.cmd === 'rm_review' ? record.cmd : { [record.cmd]: record.value ?? '' }
       }
     }
     return step
