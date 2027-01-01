@@ -224,6 +224,13 @@ pub struct Config {
     #[serde(default)]
     pub preview_max_minutes: Option<u64>,
 
+    /// 禁用剪辑台：隐藏 Web 入口并拒绝所有剪辑台接口（回放读取录像与导出下载等共享能力除外）。
+    /// 默认 `false`（不禁用）。只认全局配置。
+    #[patch(skip)]
+    #[builder(default)]
+    #[serde(default)]
+    pub disable_editor: bool,
+
     /// 自动切片（实验）：OpenAI 兼容的 chat / 转写接口。没配置时不序列化，与以前的配置完全一样。
     /// 只认全局配置；接口只回显 key 的掩码，见 [`crate::server::auto_clip::settings`]。
     #[patch(skip)]

@@ -21,6 +21,7 @@ import { useIsMobile } from '../lib/useIsMobile'
 import styles from './layout.module.scss'
 import WorkbenchNavigation from '../ui/WorkbenchNavigation'
 import MobileTabBar from '../ui/MobileTabBar'
+import { isWorkbenchPath, notifyEditorDisabled } from '../lib/editor-disabled'
 
 /* ============ 导航信息架构:5 组 10 项,按当前角色的权限点过滤 ============ */
 
@@ -408,13 +409,34 @@ function AppLayout({ children, area, permission }: { children: ReactNode; area?:
   const visibleGroups = me
     ? NAV_GROUPS.map((group) => ({
         ...group,
-        items: group.items.filter(item => !(me.fleet_mode && item.href === '/streamers') && (can(item.perm)||(item.href==='/runtime'&&can('log.view'))))
+        items: group.items.filter(item => !(me.fleet_mode && item.href === '/streamers') && !(me.editor_disabled && item.href === '/workbench') && (can(item.perm)||(item.href==='/runtime'&&can('log.view'))))
           .map(item=>item.href==='/runtime'&&!can('streamer.view')?{...item,href:'/runtime/logs'}:item),
       })).filter((group) => group.items.length > 0)
     : NAV_GROUPS.map((group) => ({
         ...group,
-        items: group.items.filter((item) => item.perm !== 'user.manage' && item.href !== '/streamers'),
+        items: group.items.filter((item) => item.perm !== 'user.manage' && item.href !== '/streamers' && item.href !== '/workbench'),
       }))
+  // 禁用剪辑台时拦截页面上所有指向 /workbench 的 <Link>：不跳转，顶部弹出提示
+  useEffect(() => {
+    if (!me?.editor_disabled) return
+    const intercept = (event: MouseEvent) => {
+      if (event.defaultPrevented) return
+      if (event.type === 'click' && event.button !== 0) return
+      const target = event.target instanceof Element ? event.target.closest('a[href]') : null
+      if (!(target instanceof HTMLAnchorElement)) return
+      const url = new URL(target.href, window.location.href)
+      if (url.origin !== window.location.origin || !isWorkbenchPath(url.pathname)) return
+      event.preventDefault()
+      event.stopPropagation()
+      notifyEditorDisabled()
+    }
+    document.addEventListener('click', intercept, true)
+    document.addEventListener('auxclick', intercept, true)
+    return () => {
+      document.removeEventListener('click', intercept, true)
+      document.removeEventListener('auxclick', intercept, true)
+    }
+  }, [me?.editor_disabled])
   const requiredPerm = permission ?? pagePermission(area ?? pathname)
   const denied = !!me && !!requiredPerm && !can(requiredPerm)
   // 需要权限的页面一律等权限加载完再渲染：前端不假设哪个权限点人人都有，

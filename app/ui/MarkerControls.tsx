@@ -4,6 +4,7 @@ import { Button, Input, Toast, Tooltip, Typography } from '@douyinfe/semi-ui'
 import { IconDownload, IconFlag, IconHistory, IconScissors, IconSend } from '@douyinfe/semi-icons'
 import { errorText, type LiveStreamerEntity } from '@/app/lib/api-streamer'
 import { useMe } from '@/app/lib/use-me'
+import { notifyEditorDisabled } from '@/app/lib/editor-disabled'
 import { formatSize } from '@/app/lib/use-dashboard'
 import { savedSelectionEditorHref } from '@/app/lib/workbench'
 import { type Clip, createLiveClip, downloadClip, exportClip, LAST_CLIP_OPTIONS, useClip } from '@/app/lib/clips'
@@ -243,6 +244,7 @@ function ClipToast({
   onClose: () => void
 }) {
   const { data, error, mutate } = useClip(initial.id)
+  const { me } = useMe()
   const clip = data ?? initial
   const status = deriveClipToastStatus(initial, data, error)
   const gone = status.state === 'gone'
@@ -352,7 +354,13 @@ function ClipToast({
               size="small"
               theme="borderless"
               icon={<IconHistory />}
-              onClick={() => window.open(savedSelectionEditorHref(clip.id), '_blank', 'noopener')}
+              onClick={() => {
+                if (me?.editor_disabled) {
+                  notifyEditorDisabled()
+                  return
+                }
+                window.open(savedSelectionEditorHref(clip.id), '_blank', 'noopener')
+              }}
             >
               在剪辑台打开
             </Button>

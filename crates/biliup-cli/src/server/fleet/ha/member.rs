@@ -148,6 +148,7 @@ pub const SYNCED_CONFIG_KEYS: &[&str] = &[
     "retention_hours",
     "preview_transport",
     "preview_max_minutes",
+    "disable_editor",
     "douyu_cdn",
     "douyu_force_hs",
     "douyu_danmaku",

@@ -11,16 +11,18 @@ import {fetcher} from '@/app/lib/api-streamer'
 import {deleteProject,projectsUrl,type ProjectSummary} from '@/app/lib/editor/api'
 import {useMe} from '@/app/lib/use-me'
 import {projectEditorHref} from '@/app/lib/workbench'
+import EditorDisabled from './EditorDisabled'
 import styles from './project-library.module.scss'
 
 const PAGE_SIZE=20
 export default function ProjectLibrary(){
- const {can}=useMe(),router=useRouter()
+ const {can,me}=useMe(),router=useRouter()
+ const editorDisabled=me?.editor_disabled===true
  const [search,setSearch]=useState(''),[query,setQuery]=useState(''),[cursors,setCursors]=useState<number[]>([])
  const [deleting,setDeleting]=useState<ProjectSummary>(),[busy,setBusy]=useState(false),[deleteError,setDeleteError]=useState('')
  useEffect(()=>{const timer=setTimeout(()=>{setQuery(search.trim());setCursors([])},250);return()=>clearTimeout(timer)},[search])
  const url=`${projectsUrl}?limit=${PAGE_SIZE+1}&q=${encodeURIComponent(query)}${cursors.length?'&before='+cursors.at(-1):''}`
- const {data,error,isValidating}=useSWR<ProjectSummary[]>(url,fetcher)
+ const {data,error,isValidating}=useSWR<ProjectSummary[]>(me&&!editorDisabled?url:null,fetcher)
  const rows=data?.slice(0,PAGE_SIZE)??[]
  const remove=async()=>{
   if(!deleting||busy)return
@@ -33,6 +35,8 @@ export default function ProjectLibrary(){
   }catch(cause){setDeleteError(cause instanceof Error?cause.message:String(cause))}
   finally{setBusy(false)}
  }
+ if(!me)return <div className={styles.empty}><Spin/></div>
+ if(editorDisabled)return <EditorDisabled/>
  return <><PageHeader title="剪辑工程" icon={<Clapperboard size={24}/>} actions={can('clip.edit')?<Button icon={<Plus size={16}/>} theme="solid" onClick={()=>router.push('/workbench?new=1')}>新建工程</Button>:undefined}/>
   <div className={styles.content}>
    <div className={styles.toolbar}><Input className={styles.search} prefix={<Search size={16}/>} aria-label="搜索工程" placeholder="搜索工程" maxLength={256} value={search} onChange={setSearch} showClear/></div>

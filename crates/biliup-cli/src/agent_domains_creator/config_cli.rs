@@ -533,6 +533,7 @@ const KNOWN_CONFIG_TOP_KEYS: &[&str] = &[
     "min_free_space",
     "preview_transport",
     "preview_max_minutes",
+    "disable_editor",
     "auto_clip",
     "auto_clip_after_live",
     "douyu_cdn",

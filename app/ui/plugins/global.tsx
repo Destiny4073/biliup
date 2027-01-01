@@ -3,7 +3,7 @@ import React from 'react'
 import styles from '../../styles/dashboard.module.scss'
 import SectionTitle from '../../(app)/components/SectionTitle'
 import { Form, Select, Space, Switch, useFormApi, useFormState } from '@douyinfe/semi-ui'
-import { IconUpload, IconDownload } from '@douyinfe/semi-icons'
+import { IconUpload, IconDownload, IconSetting } from '@douyinfe/semi-icons'
 import { FileSizeField } from '../FileSizeInput'
 import { SegmentTimeField } from '../SegmentTimeField'
 
@@ -455,6 +455,21 @@ const Global: React.FC<Props> = ({ disabled }) => {
           placeholder={3}
           label="上传线程池大小（pool2_size）"
           style={{ width: '100%' }}
+          fieldStyle={{
+            alignSelf: 'stretch',
+            padding: 0,
+          }}
+        />
+      </div>
+
+      {/* 其他设置 */}
+      <div className={styles.frameOther}>
+        <SectionTitle icon={<IconSetting size="small" />} title="其他设置" />
+        <Form.Switch
+          field="disable_editor"
+          label="禁用剪辑台（disable_editor）"
+          disabled={disabled}
+          extraText="开启后隐藏侧边栏的「剪辑台」入口，并拒绝所有剪辑台功能、新建工程及其他页面的剪辑台入口（顶部弹出提示）；回放录像与已有导出文件的下载不受影响。默认关闭（不禁用）。"
           fieldStyle={{
             alignSelf: 'stretch',
             padding: 0,

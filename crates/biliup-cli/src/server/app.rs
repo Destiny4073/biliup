@@ -139,7 +139,10 @@ impl ApplicationController {
                 ))
                 .layer(Extension(key));
         }
-        app = app.layer(Extension(fleet.capability())).layer(auth_layer); // 添加认证层
+        app = app
+            .layer(Extension(service_register.config.clone()))
+            .layer(Extension(fleet.capability()))
+            .layer(auth_layer); // 添加认证层
         if allow_dev_cors {
             app = app.layer(development_cors());
         }

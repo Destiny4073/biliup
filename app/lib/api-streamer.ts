@@ -1,6 +1,7 @@
 // Fetcher implementation. // The extra argument will be passed via the `arg` property of the 2nd parameter.// In the example below, `arg` will be `'my_token'`
 import { Toast } from '@douyinfe/semi-ui';
 import { mutate } from 'swr';
+import { notifyEditorDisabled } from './editor-disabled';
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_SERVER ?? '';
 
@@ -73,14 +74,23 @@ export async function handleResponse(res: Response) {
 	// 已登录但没有这项权限：留在当前页，提示一次即可（同 id 的 Toast 不会叠加）。
 	// 多半是权限点在别处被改了，顺手刷新，让界面按新的权限收起
 	if (res.status === 403) {
-		revalidateMe();
 		const text = await res.text().catch(() => '');
 		let message = text.trim();
+		let code = '';
 		try {
-			message = JSON.parse(text)?.message ?? message;
+			const parsed = JSON.parse(text);
+			message = parsed?.message ?? message;
+			code = typeof parsed?.code === 'string' ? parsed.code : '';
 		} catch {
 			// 纯文本错误信息，原样展示
 		}
+		// 剪辑台被空间配置禁用：用顶栏 Notification 明确告知，并刷新 me 让侧栏隐藏入口
+		if (code === 'editor_disabled') {
+			revalidateMe();
+			notifyEditorDisabled();
+			throw new Error(message || '剪辑台已被禁用');
+		}
+		revalidateMe();
 		message ||= '没有权限执行此操作';
 		Toast.warning({ id: 'forbidden', content: message });
 		throw new Error(message);

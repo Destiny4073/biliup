@@ -15,7 +15,7 @@ import {
 } from '@douyinfe/semi-ui'
 import { IconKey, IconPlusCircle, IconStar } from '@douyinfe/semi-icons'
 import useSWR from 'swr'
-import { fetcher, put } from '@/app/lib/api-streamer'
+import { fetcher, put, revalidateMe } from '@/app/lib/api-streamer'
 import useSWRMutation from 'swr/mutation'
 import { FormApi } from '@douyinfe/semi-ui/lib/es/form'
 import { focusFirstInvalidField, formatDashboardError } from '../../lib/fleet-config'
@@ -187,6 +187,8 @@ const Dashboard: React.FC = () => {
               if (autoClip === undefined) delete payload.auto_clip
               else payload.auto_clip = autoClip
               await trigger(payload)
+              // 「禁用剪辑台」等功能开关要立刻反映到侧边栏与各入口，保存后重新拉取当前用户
+              void revalidateMe()
               Toast.success('保存成功')
             } catch (e: unknown) {
               // error handling

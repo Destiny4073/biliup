@@ -69,6 +69,8 @@ export interface Me {
   /** 本机提供 Fleet 控制面能力，在任务平台内显示节点管理入口 */
   fleet_mode: boolean
   fleet_controller: boolean
+  /** 空间配置里勾选了「禁用剪辑台」：侧边栏隐藏剪辑台入口，相关入口与接口一律拒绝 */
+  editor_disabled: boolean
   /**
    * 本机是加入了控制面的节点（或启用了「本机」节点的控制面）时才有：
    * 哪些直播间与投稿模板由控制面托管（本机只读）

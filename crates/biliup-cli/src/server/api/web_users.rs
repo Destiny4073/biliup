@@ -1,6 +1,7 @@
 //! Web 用户管理与「我」的接口。前缀避开 `/v1/users`（那是 B 站投稿账号）。
 
 use crate::server::api::access::Caller;
+use crate::server::config::Config;
 use crate::server::fleet::FleetCapability;
 use crate::server::infrastructure::permissions::Role;
 use crate::server::infrastructure::policy::Subject;
@@ -15,6 +16,7 @@ use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 use std::net::SocketAddr;
+use std::sync::{Arc, RwLock};
 
 /// 用户管理（`user.manage`，挂在访问控制层之内）。
 pub fn admin_router() -> Router<()> {
@@ -70,11 +72,13 @@ async fn me_body(
     subject: Subject,
     fleet: Option<FleetCapability>,
     credentials: Option<(bool, Option<PasskeySummary>)>,
+    config: Option<Extension<Arc<RwLock<Config>>>>,
 ) -> Response {
     let fleet = fleet.unwrap_or_default();
     let Ok(fleet_mode) = fleet.rooms_managed().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let editor_disabled = config.is_some_and(|Extension(config)| config.read().unwrap().disable_editor);
     let mut body = json!({
         "fleet_mode": fleet_mode,
         "id": subject.user_id,
@@ -83,6 +87,7 @@ async fn me_body(
         "permissions": subject.permissions(),
         "auth_enabled": subject.auth_enabled,
         "fleet_controller": fleet.controller,
+        "editor_disabled": editor_disabled,
     });
     if let Some((has_password, passkey)) = credentials {
         body["has_password"] = json!(has_password);
@@ -97,7 +102,11 @@ async fn me_body(
     Json(body).into_response()
 }
 
-async fn me(auth_session: AuthSession, fleet: Option<Extension<FleetCapability>>) -> Response {
+async fn me(
+    auth_session: AuthSession,
+    fleet: Option<Extension<FleetCapability>>,
+    config: Option<Extension<Arc<RwLock<Config>>>>,
+) -> Response {
     let Some(user) = auth_session.user.clone() else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
@@ -110,16 +119,21 @@ async fn me(auth_session: AuthSession, fleet: Option<Extension<FleetCapability>>
         Subject::user(user.id, user.role),
         fleet.map(|Extension(fleet)| fleet),
         Some((user.has_password(), passkey)),
+        config,
     )
     .await
 }
 
-async fn unrestricted_me(fleet: Option<Extension<FleetCapability>>) -> Response {
+async fn unrestricted_me(
+    fleet: Option<Extension<FleetCapability>>,
+    config: Option<Extension<Arc<RwLock<Config>>>>,
+) -> Response {
     me_body(
         None,
         Subject::unrestricted(),
         fleet.map(|Extension(fleet)| fleet),
         None,
+        config,
     )
     .await
 }

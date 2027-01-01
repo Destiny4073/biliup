@@ -8,6 +8,7 @@ import EditorWorkspace from './EditorWorkspace'
 import {WorkbenchShell} from './workspace/WorkbenchShell'
 import {openRecording} from '@/app/lib/editor/open-recording'
 import {editorText as t,useEditorLanguage} from '@/app/lib/editor/i18n'
+import EditorDisabled from './EditorDisabled'
 
 class SessionOwner {
   constructor(public canEdit:()=>boolean, public close:()=>void) {}
@@ -31,7 +32,7 @@ class SessionOwner {
 export default function WorkbenchEditor({sourceId, selectionId, projectId, active, initialT,initialEnd}: {
   sourceId: number|null; selectionId:number|null; projectId: number|null; active: boolean; initialT: number|null;initialEnd:number|null
 }) {
-  const {can} = useMe()
+  const {can, me} = useMe()
   const close = () => window.history.pushState(null, '', editorPublicUrl('/workbench'))
   const [owner] = useState(()=>new SessionOwner(()=>can('clip.edit'),close))
   useLayoutEffect(()=>{owner.update(()=>can('clip.edit'),close)})
@@ -43,6 +44,7 @@ export default function WorkbenchEditor({sourceId, selectionId, projectId, activ
     window.addEventListener('beforeunload',unload)
     return()=>{window.removeEventListener('beforeunload',unload);owner.release()}
   },[owner])
+  if(me?.editor_disabled)return <EditorDisabled/>
   if(!projectId&&(selectionId||sourceId))return <WorkbenchShell hasEditor><RecordingEntry key={selectionId?`selection:${selectionId}`:`session:${sourceId}`} owner={owner} sourceId={sourceId} selectionId={selectionId} at={initialT} allowed={can('clip.edit')}/></WorkbenchShell>
   return <WorkbenchShell project={current} hasEditor={!!current}>{active&&current&&<EditorWorkspace key={key} projectId={current.id} ownedSession={current} active onClose={close} initialT={initialT} initialEnd={initialEnd}/>}</WorkbenchShell>
 }

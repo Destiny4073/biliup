@@ -34,6 +34,7 @@ pub const VISIBLE_CONFIG_KEYS: &[&str] = &[
     "min_free_space",
     "preview_transport",
     "preview_max_minutes",
+    "disable_editor",
     "douyu_cdn",
     "douyu_force_hs",
     "douyu_danmaku",

@@ -60,6 +60,7 @@ const ALLOWED_MEDIA_EXTENSIONS: &[&str] = &["mp4", "flv", "3gp", "webm", "mkv", 
 pub(crate) const ALLOWED_LOG_FILES: &[&str] = &["ds_update.log", "download.log", "upload.log"];
 /// 创建应用程序路由
 pub fn router(service_register: ServiceRegister) -> Router<()> {
+    let config = service_register.config.clone();
     Router::new()
         .route(
             "/v1/activity-events",
@@ -434,6 +435,64 @@ pub fn router(service_register: ServiceRegister) -> Router<()> {
         // 斗鱼Cookie验证
         .merge(crate::server::api::douyu_validation::router())
         .with_state(service_register) // 注入服务注册器状态
+        .layer(axum::middleware::from_fn_with_state(
+            config,
+            reject_disabled_editor,
+        ))
+}
+
+/// 禁用剪辑台时拒绝所有剪辑台接口；回放 / 媒体库读取分段文件与弹幕、压制与导出页管理已有导出任务
+/// 这几条共享路径继续放行，免得禁用剪辑台连回放和下载都一起坏掉。
+fn editor_api_blocked(method: &axum::http::Method, path: &str) -> bool {
+    if method == axum::http::Method::OPTIONS {
+        return false;
+    }
+    let rest = match path.strip_prefix("/v1/editor/") {
+        Some(rest) => rest,
+        None => return path == "/v1/editor",
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    let read = method == axum::http::Method::GET || method == axum::http::Method::HEAD;
+    // GET /v1/editor/sessions/{session}/media/{media}/file|danmaku：回放页读取录像 / 弹幕
+    if read
+        && parts.len() == 5
+        && parts[0] == "sessions"
+        && parts[2] == "media"
+        && matches!(parts[4], "file" | "danmaku")
+    {
+        return false;
+    }
+    // GET .../download、POST .../cancel、POST .../retry：压制与导出页管理已有导出任务
+    if parts.len() == 5 && parts[0] == "projects" && parts[2] == "exports" {
+        match parts[4] {
+            "download" if read => return false,
+            "cancel" | "retry" if method == axum::http::Method::POST => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+async fn reject_disabled_editor(
+    axum::extract::State(config): axum::extract::State<
+        std::sync::Arc<std::sync::RwLock<crate::server::config::Config>>,
+    >,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if editor_api_blocked(request.method(), request.uri().path())
+        && config.read().unwrap().disable_editor
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "code": "editor_disabled",
+                "message": "剪辑台已被禁用，请在「空间配置」→「其他设置」中重新启用",
+            })),
+        )
+            .into_response();
+    }
+    next.run(request).await
 }
 
 async fn no_store(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
@@ -532,7 +591,8 @@ pub(crate) fn resolve_media_path(
 
 #[cfg(test)]
 mod tests {
-    use super::{StaticPathError, resolve_static_path};
+    use super::{StaticPathError, editor_api_blocked, resolve_static_path};
+    use axum::http::Method;
     use std::fs;
 
     #[test]
@@ -590,5 +650,41 @@ mod tests {
             resolve_static_path(root.path(), "escape.mp4"),
             Err(StaticPathError::Invalid)
         );
+    }
+
+    #[test]
+    fn disabled_editor_blocks_editor_apis_but_keeps_shared_playback_and_exports() {
+        let blocked = [
+            (Method::GET, "/v1/editor/projects"),
+            (Method::POST, "/v1/editor/projects"),
+            (Method::PUT, "/v1/editor/projects/1"),
+            (Method::GET, "/v1/editor/setup"),
+            (Method::GET, "/v1/editor/keys"),
+            (Method::POST, "/v1/editor/projects/1/exports"),
+            (Method::POST, "/v1/editor/projects/1/imports"),
+            (Method::GET, "/v1/editor/sessions/1/media/recording-1-1/probe"),
+            (Method::GET, "/v1/editor/projects/1/exports/2/downloads"),
+            (Method::GET, "/v1/editor/projects/1/exports/2/cancel"),
+            (Method::GET, "/v1/editor/projects/1/exports/2/retry"),
+            (Method::POST, "/v1/editor/sessions/1/media/recording-1-1/file"),
+        ];
+        for (method, path) in blocked {
+            assert!(editor_api_blocked(&method, path), "{method} {path}");
+        }
+
+        let allowed = [
+            (Method::GET, "/v1/editor/sessions/1/media/recording-1-1/file"),
+            (Method::GET, "/v1/editor/sessions/1/media/recording-1-1/danmaku"),
+            (Method::HEAD, "/v1/editor/sessions/1/media/recording-1-1/file"),
+            (Method::GET, "/v1/editor/projects/1/exports/2/download"),
+            (Method::POST, "/v1/editor/projects/1/exports/2/cancel"),
+            (Method::POST, "/v1/editor/projects/1/exports/2/retry"),
+            (Method::OPTIONS, "/v1/editor/projects"),
+            (Method::GET, "/v1/sessions"),
+            (Method::GET, "/v1/editorial/projects"),
+        ];
+        for (method, path) in allowed {
+            assert!(!editor_api_blocked(&method, path), "{method} {path}");
+        }
     }
 }
